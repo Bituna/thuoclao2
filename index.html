@@ -13713,6 +13713,7 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
   var hasGhiChu = Object.keys(ghiChuStr).length > 0;
   var nameStyle = hasGhiChu ? 'min-width:100px; width:14%' : 'min-width:130px; width:20%';
   var gcStyle   = hasGhiChu ? 'min-width:150px; width:18%' : 'min-width:50px; width:5%';
+  if(isBVPH && !hasGhiChu){ nameStyle='width:12%'; gcStyle='width:4%'; }
 
   rows.forEach(function(r){
     if(!groups[r.drug]){ groups[r.drug]=[]; groupOrder.push(r.drug); }
@@ -13800,23 +13801,19 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     +'.sign-gap{margin-top:50px}'
     +'.sr-notcl{display:flex;justify-content:space-around;margin-top:2px;font-size:10pt}'
     +'.sr-notcl .sc{text-align:center;flex:0 0 30%}'
-    /* CHẾ ĐỘ NÉN — tự bật khi báo cáo toàn tỉnh tràn trang. Giữ nguyên cấu trúc + tiêu đề. */
-    +'.compact table{font-size:8pt;margin-top:2px}'
-    +'.compact th,.compact td{padding:0.6px 2px!important;line-height:1.05!important}'
-    +'.compact .k{font-size:7pt}'
-    +'.compact .gc{font-size:7pt;line-height:1.05}'
-    +'.compact .nk{margin:3px 0 2px}'
-    +'.compact .sr,.compact .sr-notcl{margin-top:3px;font-size:9pt}'
-    +'.compact .sc b{margin-bottom:1px}'
-    +'.compact .sc i{font-size:8pt}'
     +'@media print{'
     +'  @page{size:A4 landscape;margin:0}'
     +'  html,body{height:100%;margin:0;padding:0}'
     +'  .pg{padding:18mm 10mm 0 10mm!important;width:100%!important;box-sizing:border-box}'
     +'  th,td{border:0.4pt solid black!important;background:white!important;color:black!important}'
     +'  .footer-fixed-pin{position:fixed;bottom:3cm;left:10mm;right:10mm}'
-    +'  .tbl-scale{transform-origin:top left}'
-    +'}';
+    +'}'
+    /* Kho chính + toàn TP: lề trên gọn, cỡ chữ/khoảng dòng do hàm fit() chọn */
+    +(isBVPH ? '.pg{width:297mm!important;padding:7mm 8mm 0 8mm!important}'
+      +'.byt{font-size:12pt}.ctlao{font-size:10.5pt}.td{margin:2px 0}.ir{margin:2px 0 3px}'
+      +'#sig-footer{width:297mm;padding:0 10mm}'
+      +'table{font-size:var(--fs,9pt)}th,td{padding:var(--pv,3px) 2px!important;line-height:var(--lh,1.2)!important}'
+      +'.k{font-size:.8em;white-space:nowrap}.gc{font-size:.85em}' : '');
 
   var html='<!DOCTYPE html><html><head><meta charset="UTF-8"><title>BC '+_displayUnit(unitName)+'</title>'
     +'<style>'+css+'</style>'
@@ -13830,50 +13827,14 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     +'  if(!pg) return;'
     +'  var isToanTinh='+(isToanTinh?'true':'false')+';'
     +'  if(!'+(isBVPH?'true':'false')+') return;'        /* BÁO CÁO ĐƠN VỊ: giữ nguyên như cũ, không can thiệp */
-    +'  var pxMm=96/25.4;'
-    +'  var pageFullMm=210;'            /* chiều cao trang A4 ngang */
-    +'  var bottomGapMm=22;'            /* chừa ~2.2cm từ chỗ ký đến mép dưới */
-    +'  var ft=document.getElementById("sig-footer");'
-    +'  var targetPx=Math.min((pageFullMm - bottomGapMm)*pxMm, (pageFullMm-6)*pxMm-(ft?ft.offsetHeight:0));'   /* nội dung kết thúc ở đây, đủ chỗ cho phần ký */
-    +'  function curH(){ return pg.scrollHeight; }'
-    +'  if(curH() > targetPx){'
-    /* ---- TRÀN: nén dòng + ký, rồi scale bảng nếu vẫn dài ---- */
-    +'    if(isToanTinh) pg.classList.add("compact");'
-    +'    if(curH() > targetPx && tbl){'
-    +'      for(var z=0.98; z>=0.6 && curH()>targetPx; z-=0.02) tbl.style.zoom=z.toFixed(2);'
-    +'    }'
-    +'  } else if(isToanTinh){'
-    /* ---- CÒN TRỐNG: giãn đều chiều cao các dòng tới khi chạm mốc (chừa 22mm dưới) ---- */
-    +'    var rows=document.querySelectorAll("table tbody tr");'
-    +'    if(rows.length){'
-    +'      var guard=0;'
-    +'      while(curH() < targetPx && guard<500){'
-    +'        var gap=targetPx - curH();'
-    +'        if(gap <= 6) break;'
-    +'        var addEach=Math.max(0.4, gap/(rows.length*2));'
-    +'        for(var i=0;i<rows.length;i++){'
-    +'          var tds=rows[i].children;'
-    +'          for(var j=0;j<tds.length;j++){'
-    +'            var cur=parseFloat(tds[j].style.paddingTop)||0;'
-    +'            tds[j].style.paddingTop=(cur+addEach)+"px";'
-    +'            tds[j].style.paddingBottom=(cur+addEach)+"px";'
-    +'          }'
-    +'        }'
-    +'        guard++;'
-    +'        if(curH() > targetPx){'   /* lỡ vượt thì lùi 1 bước rồi dừng */
-    +'          for(var a=0;a<rows.length;a++){'
-    +'            var td2=rows[a].children;'
-    +'            for(var b=0;b<td2.length;b++){'
-    +'              var c2=parseFloat(td2[b].style.paddingTop)||0;'
-    +'              td2[b].style.paddingTop=Math.max(0,c2-addEach)+"px";'
-    +'              td2[b].style.paddingBottom=Math.max(0,c2-addEach)+"px";'
-    +'            }'
-    +'          }'
-    +'          break;'
-    +'        }'
-    +'      }'
-    +'    }'
-    +'  }'
+    /* Vừa 1 trang A4 ngang mà chữ to nhất có thể: giảm khoảng trống dòng trước, chỉ giảm cỡ chữ khi bắt buộc */
+    +'  var pxMm=96/25.4, ft=document.getElementById("sig-footer");'
+    +'  var target=(210-4)*pxMm-(ft?ft.offsetHeight:0);'
+    +'  var rs=document.documentElement.style;'
+    +'  function fit(fs,pv,lh){ rs.setProperty("--fs",fs+"pt"); rs.setProperty("--pv",pv+"px"); rs.setProperty("--lh",lh); return pg.scrollHeight<=target; }'
+    +'  var pv, fs, ok=false;'
+    +'  for(pv='+(isToanTinh?'6':'4')+'; pv>=0.75 && !ok; pv-=0.25) ok=fit(9,pv,1.25);'
+    +'  for(fs=8.9; fs>=6.5 && !ok; fs-=0.1) ok=fit(fs.toFixed(1),0.75,1.15);'
     +'});'
     +'window.addEventListener("afterprint",function(){ window.close(); });'
     +'<\/script>'
@@ -13944,10 +13905,11 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     var ifr = document.createElement('iframe');
     ifr.id = '__print_frame__';
     ifr.style.position = 'fixed';
-    ifr.style.right = '0';
-    ifr.style.bottom = '0';
-    ifr.style.width = '0';
-    ifr.style.height = '0';
+    // Phải đúng khổ A4 ngang: khung rộng 0 làm chiều cao đo sai → bảng bị ép nhỏ
+    ifr.style.left = '-400mm';
+    ifr.style.top = '0';
+    ifr.style.width = '297mm';
+    ifr.style.height = '210mm';
     ifr.style.border = '0';
     ifr.style.visibility = 'hidden';
     document.body.appendChild(ifr);
