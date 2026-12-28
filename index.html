@@ -6732,6 +6732,18 @@ function syncDrugMonth(){
 //   - Tồn đầu: khoá sau khi chốt (chỉ Admin sửa được)
 //   - Bảng BVPH: Xuất Tổ CL = auto, Xuất tỉnh khác = nhập tay
 // ============================================================
+// Dòng "toàn số 0": không tồn đầu, không nhập, không xuất → ẩn ở màn hình, bản in, Excel
+function _isZeroRow(r){
+  return !(r.open||r.tinh||r.ntk||r.dc||r.sd||r.dc2||r.dc3||r.hh);
+}
+// Nhập lại một lô đang bị ẩn (toàn 0): bỏ dòng 0 cũ để không bị trùng lô
+function _dropZeroTwin(arr, n){
+  for(var i=arr.length-1;i>=0;i--){
+    var x=arr[i];
+    if(x!==n && x.bcMonth===n.bcMonth && (x.unit||BVPH)===(n.unit||BVPH) && x.drug===n.drug && x.lot===n.lot && (x.exp||'')===(n.exp||'') && _isZeroRow(x)) arr.splice(i,1);
+  }
+}
+
 function buildTbl(data, bodyId, prefix){
   var tbody = document.getElementById(bodyId);
   if(!tbody) return;
@@ -6746,6 +6758,9 @@ function buildTbl(data, bodyId, prefix){
 
   // Gộp ô Tên thuốc + TT theo thuốc (rowspan). Đếm số lô mỗi thuốc theo thứ tự data hiện tại.
   // Lưu ý: chỉ gộp các dòng cùng thuốc LIỀN NHAU để không phá mapping rowIdx.
+  // Ẩn dòng toàn 0, trừ khi đang sửa hoặc đang ở chế độ "Làm báo cáo" (cần ô trống để nhập).
+  // Chỉ bỏ qua lúc vẽ, KHÔNG lọc data để rowIdx vẫn trỏ đúng dòng.
+  function _hidden(r){ return _isZeroRow(r) && r.editing!==true && !_bulkEditBC; }
   var _grpCount = {};   // idx dòng đầu -> số dòng liền nhau cùng thuốc
   var _grpTT = {};      // idx dòng đầu -> số thứ tự thuốc
   var _grpIsFirst = {}; // idx -> true nếu là dòng đầu nhóm
@@ -6753,12 +6768,14 @@ function buildTbl(data, bodyId, prefix){
     var ttc = 0, i = 0;
     while(i < data.length){
       var dn = data[i].drug;
-      var j = i;
-      while(j < data.length && data[j].drug === dn) j++;
-      ttc++;
-      _grpCount[i] = j - i;
-      _grpTT[i] = ttc;
-      _grpIsFirst[i] = true;
+      var j = i, first = -1, n = 0;
+      while(j < data.length && data[j].drug === dn){ if(!_hidden(data[j])){ if(first<0) first=j; n++; } j++; }
+      if(n){
+        ttc++;
+        _grpCount[first] = n;
+        _grpTT[first] = ttc;
+        _grpIsFirst[first] = true;
+      }
       i = j;
     }
   })();
@@ -6766,6 +6783,7 @@ function buildTbl(data, bodyId, prefix){
   var htmlString = '';
   for(var idx=0; idx<data.length; idx++){
     var row = data[idx];
+    if(_hidden(row)) continue;
     var rowIdx = idx; // index trong data[] (= filtered cho bcData)
 
     // dc2 (Xuất Tổ CL của BVPH) = tự tính từ tổng Tỉnh cấp các đơn vị
@@ -8156,10 +8174,10 @@ function renderBC(){
   }
   if(noteEl){
     if(unitVal==='__all__'){
-      noteEl.textContent='Xem tổng: '+filtered.length+' dòng | Chú ý: tồn cuối tính theo từng thuốc riêng';
+      noteEl.textContent='Xem tổng: '+filtered.filter(function(r){ return !_isZeroRow(r); }).length+' dòng | Chú ý: tồn cuối tính theo từng thuốc riêng';
     } else if(unitVal==='bvph'){
       // Kho chính dùng bvphData riêng, không có trong bcData
-      var _bvphRows = bvphData.filter(function(r){ return matchPeriod(r); });
+      var _bvphRows = bvphData.filter(function(r){ return matchPeriod(r) && !_isZeroRow(r); });
       var _bvphDrugs = {};
       _bvphRows.forEach(function(r){ _bvphDrugs[r.drug] = true; });
       var _nDrug = Object.keys(_bvphDrugs).length;
@@ -8168,9 +8186,10 @@ function renderBC(){
     } else {
       // Đơn vị tuyến: đếm thuốc và lô
       var _unitDrugs = {};
-      filtered.forEach(function(r){ _unitDrugs[r.drug] = true; });
+      var _fNz = filtered.filter(function(r){ return !_isZeroRow(r); });
+      _fNz.forEach(function(r){ _unitDrugs[r.drug] = true; });
       var _uDrug = Object.keys(_unitDrugs).length;
-      noteEl.textContent=_uDrug+' thuốc — '+filtered.length+' lô';
+      noteEl.textContent=_uDrug+' thuốc — '+_fNz.length+' lô';
     }
   }
 
@@ -9647,6 +9666,7 @@ async function addBVPHRow(){
       tinh:tinh,ntk:ntk,dc:dc,sd:sd,dc2:dc2,dc3:dc3,hh:hh,
       locked:false,editing:false,bcMonth:mon,openLocked:false};
     await applyAutoOpen(newRowBV,bvphData);
+    _dropZeroTwin(bvphData, newRowBV);
     newRowBV._dirty=true; bvphData.push(newRowBV);
     var ls=document.getElementById('bvph-lot-sel');if(ls)ls.value='';
     var bd=document.getElementById('bvph-drug');if(bd)bd.value='';
@@ -9747,6 +9767,7 @@ function addBcRow(){
       tinh:tinh,dc:dc,sd:sd,dc2:dc2,hh:hh,
       locked:false,editing:false,bcMonth:mon,openLocked:false};
     await applyAutoOpen(newRowBC,bcData);
+    _dropZeroTwin(bcData, newRowBC);
     newRowBC._dirty=true; bcData.push(newRowBC);
     var ls2=document.getElementById('bc-lot-sel');if(ls2)ls2.value='';
     var bd2=document.getElementById('bc-drug');if(bd2)bd2.value='';
@@ -13494,7 +13515,7 @@ function _buildToanTinhRows(bvphArr, bcArr, periodKey){
     return {unit:'__tinh__', drug:m.drug, lot:m.lot, exp:m.exp, note:m.note,
       open:m.open, tinh:m.tinh, ntk:m.ntk, dc:m.dc, sd:m.sd, dc2:m.dc2, dc3:m.dc3, hh:m.hh,
       bcMonth:periodKey};
-  });
+  }).filter(function(r){ return !_isZeroRow(r); });
 }
 
 function _doPrint(unitName, rows, periodKey, hideTCL, opts){
@@ -13696,8 +13717,8 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
 
   groupOrder.forEach(function(drug){
     var drugRows=groups[drug];
-    // Kho chính + toàn TP: in đủ lô như màn hình; đơn vị: bỏ lô toàn số 0
-    var validRows = isBVPH ? drugRows : drugRows.filter(function(r){
+    // Bỏ lô toàn số 0, giống màn hình
+    var validRows = drugRows.filter(function(r){
       var tonDau=r.open||0, tinh=r.tinh||0, ntk=r.ntk||0, dc=r.dc||0;
       var sd=r.sd||0, dc2=r.dc2||0, dc3=r.dc3||0, hh=r.hh||0;
       var nhap=tinh+ntk+dc, xuat=sd+dc2+dc3+hh, tonCuoi=tonDau+nhap-xuat;
@@ -14124,7 +14145,7 @@ async function _doExportExcel(curMonth, curYear, unitShort, allMonths){
       var fd=filterByRole(_bvphRowsAsScreen(_mBv,_mBc), _mBc);
       var aoa=[['BÁO CÁO THUỐC LAO — '+mTitle],[]];
       aoa.push(['STT','Tên thuốc','Số lô','Hạn dùng','Đơn vị','Tồn đầu','Nhập TW/Tỉnh cấp','Nhập tỉnh khác','Nhập ĐC','Tổng nhập','Sử dụng','ĐC xuất','Xuất tỉnh khác','HH','Tổng xuất','Tồn cuối']);
-      _sortByDrugLot(fd.bvph).concat(_sortByDrugLot(fd.bc)).forEach(function(r,i){
+      _sortByDrugLot(fd.bvph).concat(_sortByDrugLot(fd.bc)).filter(function(r){ return !_isZeroRow(r); }).forEach(function(r,i){
         var cc=calcRow(r);
         aoa.push([i+1,r.drug,r.lot,expFmt(r.exp),_displayUnit(r.unit||BVPH),r.open||0,r.tinh||0,r.ntk||0,r.dc||0,cc.tin,r.sd||0,r.dc2||0,r.dc3||0,r.hh||0,cc.tout,cc.final]);
       });
@@ -14150,7 +14171,8 @@ async function _doExportExcel(curMonth, curYear, unitShort, allMonths){
     bvphData.filter(function(r){return r.bcMonth===periodKey;}),
     bcData.filter(function(r){return r.bcMonth===periodKey;})
   );
-  _fd = {bvph:_sortByDrugLot(_fd.bvph), bc:_sortByDrugLot(_fd.bc)}; // cùng thứ tự với màn hình
+  var _nz = function(r){ return !_isZeroRow(r); };
+  _fd = {bvph:_sortByDrugLot(_fd.bvph.filter(_nz)), bc:_sortByDrugLot(_fd.bc.filter(_nz))}; // cùng thứ tự với màn hình, bỏ dòng toàn 0
 
   // ── Màu sắc header ──
   var HDR_BVPH  = {fgColor:{rgb:'155724'}}; // xanh lá đậm
@@ -14841,7 +14863,8 @@ function renderTP(){
     contrib[k]['Hàng đang đi đường (chưa nhận)']={open:0,fin:_itMapIT[k].qty};
   });
 
-  var keys = Object.keys(map);
+  // Bỏ lô toàn 0 (cùng điều kiện với bản in)
+  var keys = Object.keys(map).filter(function(k){ var m=map[k]; return m.open||m.twBvph||m.ntkBvph||m.sdAll||m.bvphDC3||m.bvphHH; });
   tbody.innerHTML = '';
   if(!keys.length){
     tbody.innerHTML='<tr><td colspan="13" style="text-align:center;color:var(--muted);padding:12px">Chưa có dữ liệu trong kỳ này. Nhập dữ liệu ở Kho chính hoặc 22 đơn vị trước.</td></tr>';
