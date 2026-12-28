@@ -1385,7 +1385,7 @@ div[id^="_"][id$="_modal"] > div, div[id="_cm_ov"] > div, div[id="_print_picker"
               <th class="hdr-in-sub" style="min-width:80px">Tổng nhập</th>
               <th class="hdr-out-sub" title="Sử dụng: BVPH + 22 đơn vị (tự động)" style="min-width:80px">Sử dụng</th>
               <th class="hdr-out-sub" title="Xuất tỉnh khác — chỉ từ Kho chính (tự động)" style="min-width:80px">Tỉnh khác</th>
-              <th class="hdr-out-sub" title="Hỏng/Hết hạn — chỉ từ Kho chính (tự động)" style="min-width:75px">Hỏng/HH</th>
+              <th class="hdr-out-sub" title="Hỏng/Hết hạn — Kho chính + 22 đơn vị (tự động)" style="min-width:75px">Hỏng/HH</th>
               <th class="hdr-out-sub" style="min-width:80px">Tổng xuất</th>
             </tr>
           </thead>
@@ -13098,6 +13098,10 @@ function _showPrintUnitPicker(periodKey){
 
     // Luôn re-fetch transfers mới nhất trước khi in để có ghi chú điều chuyển đầy đủ
     if(_supaOnline) await _cacheTransfers(printPeriod);
+    if((unit==='__tinh__'||unit==='bvph'||unit===BVPH) && !(await _loadInTransitXfers())){
+      toast('Không tải được phiếu điều chuyển nên chưa in. Vui lòng thử lại.','var(--danger)');
+      return;
+    }
 
     // ── IN TỔNG HỢP TOÀN TỈNH (admin) — không khóa, dùng mẫu BYT ──
     if(unit==='__tinh__'){
@@ -13198,7 +13202,7 @@ function _showPrintUnitPicker(periodKey){
       }
 
     if(unit==='bvph'||unit===BVPH){
-      _doPrint(BVPH, printBvphData.filter(function(r){ return r.bcMonth===printPeriod; }), printPeriod, hideTCL);
+      _doPrint(BVPH, _rowsForPrintScope('bvph', printPeriod, printBvphData.concat(printBcData)), printPeriod, hideTCL);
     } else {
       _doPrint(unit, printBcData.filter(function(r){ return r.bcMonth===printPeriod&&r.unit===unit; }), printPeriod, hideTCL);
     }
@@ -13214,11 +13218,11 @@ function _showPrintUnitPicker(periodKey){
 
 // Gom dữ liệu toàn tỉnh thành mảng dòng để in theo mẫu BYT.
 // Quy tắc (theo nghiệp vụ):
-//  - Tồn đầu = tồn kho chính + tồn 22 đơn vị
+//  - Tồn đầu = tồn kho chính + tồn 22 đơn vị + hàng đang đi đường từ kỳ trước
 //  - Nhập TW (tinh) = Nhập TW của kho chính BVPH
 //  - Nhập tỉnh khác (ntk) = Nhập tỉnh khác của kho chính BVPH  → in gộp vào cột Điều chuyển
 //  - Sử dụng (sd) = SD của BVPH + 22 đơn vị
-//  - Xuất tỉnh khác (dc3), Hỏng/HH (hh) = của BVPH
+//  - Xuất tỉnh khác (dc3) = của BVPH; Hỏng/HH (hh) = của BVPH + 22 đơn vị
 //  - Nhập ĐC nội bộ + Xuất ĐC nội bộ = KHÔNG tính (luân chuyển trong TP, tự triệt tiêu)
 // ============================================================
 // BẢN IN ↔ PHẦN MỀM
@@ -13351,7 +13355,7 @@ function _rowsForPrintScope(scope, periodKey, mappedRows){
   var bv=rows.filter(function(r){ return r.unit===BVPH; });
   var bc=rows.filter(function(r){ return r.unit!==BVPH; });
   if(scope==='tinh') return _buildToanTinhRows(bv, bc, periodKey);
-  if(scope==='bvph') return bv;
+  if(scope==='bvph') return _bvphRowsAsScreen(bv, bc);
   return bc.filter(function(r){ return r.unit===scope; });
 }
 
@@ -13388,6 +13392,7 @@ async function _findStalePrints(opts){
     return true;
   });
   if(!keys.length) return [];
+  if(keys.some(function(k){ return k.slice(k.indexOf('|')+1)==='tinh'; }) && !(await _ensureInTransit())) return null;
   var byP = {};
   if(opts.mappedRows){
     opts.mappedRows.forEach(function(r){ (byP[r.bcMonth]=byP[r.bcMonth]||[]).push(r); });
@@ -13471,6 +13476,15 @@ async function _prevPeriodBlocker(periodKey, unitTok){
   }catch(e){ return null; }
 }
 
+// Bản sao dòng kho chính với Xuất Tổ CL (dc2) = tổng "Tỉnh cấp" của các đơn vị, đúng như màn hình.
+// Chỉ admin có đủ dữ liệu đơn vị; quyền khác giữ dc2 đã lưu. KHÔNG sửa dữ liệu gốc.
+function _bvphRowsAsScreen(bvRows, bcRows){
+  if(currentUser && currentUser.role!=='admin') return bvRows;
+  var s={};
+  bcRows.forEach(function(r){ var k=_matchKey(r); s[k]=(s[k]||0)+(r.tinh||0); });
+  return bvRows.map(function(r){ return Object.assign({}, r, {dc2:s[_matchKey(r)]||0}); });
+}
+
 function _buildToanTinhRows(bvphArr, bcArr, periodKey){
   var KEY=function(r){ return r.drug+'|'+r.lot+'|'+(r.exp||''); };
   var map={};
@@ -13489,10 +13503,18 @@ function _buildToanTinhRows(bvphArr, bcArr, periodKey){
     if(!map[k]) map[k]={drug:r.drug,lot:r.lot,exp:r.exp,note:r.note,open:0,tinh:0,ntk:0,dc:0,sd:0,dc2:0,dc3:0,hh:0};
     map[k].open += (r.open||0);   // tồn đầu 22ĐV
     map[k].sd   += (r.sd||0);     // SD 22ĐV
-    // TW/tỉnh khác/dc3/hh của đơn vị không tính vào báo cáo toàn tỉnh
+    map[k].hh   += (r.hh||0);     // Hỏng/HH 22ĐV
+    // TW/tỉnh khác/dc3 của đơn vị không tính vào báo cáo toàn tỉnh
+  });
+  // Hàng xuất kỳ trước, chưa nhận: vẫn thuộc tồn toàn TP → cộng vào tồn đầu
+  var _itPrev=_inTransitMapIT(_prevPeriodKey(periodKey));
+  if(Object.keys(map).length) Object.keys(_itPrev).forEach(function(k){
+    var t0=_itPrev[k].list[0];
+    if(!map[k]) map[k]={drug:t0.drug,lot:t0.lot,exp:t0.exp||'',note:'',open:0,tinh:0,ntk:0,dc:0,sd:0,dc2:0,dc3:0,hh:0};
+    map[k].open += _itPrev[k].qty;
   });
   return Object.keys(map).sort(function(a,b){
-    return map[a].drug.localeCompare(map[b].drug,'vi');
+    return map[a].drug.localeCompare(map[b].drug,'vi') || String(map[a].lot||'').localeCompare(String(map[b].lot||''),'vi');
   }).map(function(k){
     var m=map[k];
     return {unit:'__tinh__', drug:m.drug, lot:m.lot, exp:m.exp, note:m.note,
@@ -13607,6 +13629,7 @@ function _renderPrint(unitName, rows, periodKey, month, year, printDate, hideTCL
   var myUnit_str = rows.length>0 ? (rows[0].unit||BVPH) : '';
   // Chuẩn hoá: 'bvph' → tên đầy đủ để khớp với from_unit/to_unit trong transfers
   if(myUnit_str==='bvph') myUnit_str = BVPH;
+  var _isKC = !isToanTinh && myUnit_str===BVPH;
 
   // Map theo key=drug|lot|exp
   // Xuất: from_unit = đơn vị này → ghi tên to_unit + qty
@@ -13640,12 +13663,23 @@ function _renderPrint(unitName, rows, periodKey, month, year, printDate, hideTCL
       if(!ghiChuMap[key]) ghiChuMap[key]={xuat:[],nhan:[]};
       ghiChuMap[key].xuat.push(sTo+': '+qty+' viên');
     }
-    // Đơn vị này là bên NHẬN (dc hoặc tinh)
-    if(toUnit===myUnit_str||(myUnit_str===BVPH&&(toUnit===BVPH||toUnit==='bvph'))){
+    // Đơn vị này là bên NHẬN (dc hoặc tinh). Kho chính ghi theo tháng THỰC NHẬN ở dưới.
+    if(!_isKC && (toUnit===myUnit_str||(myUnit_str===BVPH&&(toUnit===BVPH||toUnit==='bvph')))){
       if(!ghiChuMap[key]) ghiChuMap[key]={xuat:[],nhan:[]};
       ghiChuMap[key].nhan.push(sFrom+': '+qty+' viên');
     }
   });
+
+  if(_isKC) (window._itXfers||[]).forEach(function(t){
+    if(t.status!=='confirmed' || !(t.to_unit===BVPH||t.to_unit==='bvph')) return;
+    if(_pMonthIT(t.receive_date||t.period)!==periodKey) return;
+    var key=t.drug+'|'+t.lot+'|'+(t.exp||''), f=t.from_unit||'';
+    var ten=(f===KHO_LE_FULL||f==='kholen') ? 'Kho lẻ' : f.replace(/Trung\s*tâm\s*Y\s*tế\s*/i,'');
+    if(!ghiChuMap[key]) ghiChuMap[key]={xuat:[],nhan:[]};
+    ghiChuMap[key].nhan.push(ten+': '+fmtNum(Number(t.qty)||0)+' viên');
+  });
+  // Bản toàn TP không ghi chú chi tiết (chỉ bản kho chính/đơn vị mới có)
+  if(isToanTinh) ghiChuMap={};
 
   // Chuyển thành chuỗi
   var ghiChuStr={};
@@ -13675,6 +13709,7 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
   var stt=1;
   var groups={}, groupOrder=[];
 
+  if(isBVPH) rows=_sortByDrugLot(rows); // cùng thứ tự với màn hình
   var hasGhiChu = Object.keys(ghiChuStr).length > 0;
   var nameStyle = hasGhiChu ? 'min-width:100px; width:14%' : 'min-width:130px; width:20%';
   var gcStyle   = hasGhiChu ? 'min-width:150px; width:18%' : 'min-width:50px; width:5%';
@@ -13686,7 +13721,8 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
 
   groupOrder.forEach(function(drug){
     var drugRows=groups[drug];
-    var validRows = drugRows.filter(function(r){
+    // Kho chính + toàn TP: in đủ lô như màn hình; đơn vị: bỏ lô toàn số 0
+    var validRows = isBVPH ? drugRows : drugRows.filter(function(r){
       var tonDau=r.open||0, tinh=r.tinh||0, ntk=r.ntk||0, dc=r.dc||0;
       var sd=r.sd||0, dc2=r.dc2||0, dc3=r.dc3||0, hh=r.hh||0;
       var nhap=tinh+ntk+dc, xuat=sd+dc2+dc3+hh, tonCuoi=tonDau+nhap-xuat;
@@ -13715,10 +13751,10 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
         +'<td class="n b">'+fmtNum(tonDau)+'</td>'
         +'<td class="n">'+fmtNum(tinh)+'</td>'
         +'<td class="n">'+fmtNum(dcGop)+'</td>'
-        +'<td class="n">'+(dc3?fmtNum(dc3):'')+'</td>'
+        +'<td class="n"></td>'
         +'<td class="n b">'+fmtNum(nhap)+'</td>'
         +'<td class="n">'+fmtNum(sd)+'</td>'
-        +'<td class="n">'+fmtNum(dc2)+'</td>'
+        +'<td class="n">'+fmtNum(dc2+dc3)+'</td>'
         +'<td class="n">'+fmtNum(hh)+'</td>'
         +(isBVPH?'<td class="n"></td>':'')
         +'<td class="n b">'+fmtNum(xuat)+'</td>'
@@ -13793,26 +13829,20 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     +'  var pg=document.querySelector(".pg");'
     +'  if(!pg) return;'
     +'  var isToanTinh='+(isToanTinh?'true':'false')+';'
-    +'  if(!isToanTinh) return;'        /* BÁO CÁO ĐƠN VỊ: giữ nguyên như cũ, không can thiệp */
+    +'  if(!'+(isBVPH?'true':'false')+') return;'        /* BÁO CÁO ĐƠN VỊ: giữ nguyên như cũ, không can thiệp */
     +'  var pxMm=96/25.4;'
     +'  var pageFullMm=210;'            /* chiều cao trang A4 ngang */
     +'  var bottomGapMm=22;'            /* chừa ~2.2cm từ chỗ ký đến mép dưới */
-    +'  var targetPx=(pageFullMm - bottomGapMm)*pxMm;'   /* nội dung nên kết thúc ở đây */
+    +'  var ft=document.getElementById("sig-footer");'
+    +'  var targetPx=Math.min((pageFullMm - bottomGapMm)*pxMm, (pageFullMm-6)*pxMm-(ft?ft.offsetHeight:0));'   /* nội dung kết thúc ở đây, đủ chỗ cho phần ký */
     +'  function curH(){ return pg.scrollHeight; }'
     +'  if(curH() > targetPx){'
     /* ---- TRÀN: nén dòng + ký, rồi scale bảng nếu vẫn dài ---- */
-    +'    pg.classList.add("compact");'
+    +'    if(isToanTinh) pg.classList.add("compact");'
     +'    if(curH() > targetPx && tbl){'
-    +'      var px=tbl.offsetHeight;'
-    +'      var avail=targetPx - tbl.getBoundingClientRect().top;'
-    +'      if(px>avail && avail>0){'
-    +'        var scale=Math.max(0.6, avail/px);'
-    +'        tbl.style.transform="scale("+scale.toFixed(4)+")";'
-    +'        tbl.style.transformOrigin="top left";'
-    +'        tbl.style.width=(100/scale).toFixed(2)+"%";'
-    +'      }'
+    +'      for(var z=0.98; z>=0.6 && curH()>targetPx; z-=0.02) tbl.style.zoom=z.toFixed(2);'
     +'    }'
-    +'  } else {'
+    +'  } else if(isToanTinh){'
     /* ---- CÒN TRỐNG: giãn đều chiều cao các dòng tới khi chạm mốc (chừa 22mm dưới) ---- */
     +'    var rows=document.querySelectorAll("table tbody tr");'
     +'    if(rows.length){'
@@ -13860,10 +13890,10 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     +'<th rowspan="3" class="mn" style="width:55px">Nguồn kinh phí</th>'
     +'<th rowspan="3" class="mn" style="width:85px">Lô sản xuất</th>'
     +'<th rowspan="3" class="mn" style="width:70px">Hạn sử dụng</th>'
-    +'<th rowspan="3" class="mn" style="width:55px">Tồn đầu kỳ</th>'
+    +'<th rowspan="2" class="mn" style="width:55px">Tồn đầu kỳ</th>'
     +'<th colspan="4" class="hn">Nhập trong kỳ</th>'
     +'<th colspan="'+xCol+'" class="xn">Xuất trong kỳ</th>'
-    +'<th rowspan="3" class="mn" style="width:55px">Tồn cuối kỳ</th>'
+    +'<th rowspan="2" class="mn" style="width:55px">Tồn cuối kỳ</th>'
     +'<th rowspan="3" class="mn" style="'+gcStyle+'">Ghi chú</th>'
     +'</tr>'
     +'<tr>'
@@ -13874,8 +13904,9 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     +xHdr
     +'</tr>'
     +'<tr>'
-    +'<th class="hn k">(a)</th><th class="hn k">(b)</th><th class="hn k">(c)</th><th class="hn k">(d)=(b)+(c)+(d)</th>'
+    +'<th class="mn k">(a)</th><th class="hn k">(b)</th><th class="hn k">(c)</th><th class="hn k">(d)</th><th class="hn k">(e)=(b)+(c)+(d)</th>'
     +xKy
+    +'<th class="mn k">(k)=(a)+(e)−(j)</th>'
     +'</tr>'
     +'</thead><tbody>'+(tableRows || ('<tr><td colspan="20" style="text-align:center;padding:26px 8px;font-style:italic;font-size:11pt">Đơn vị không có/hết bệnh nhân dùng thuốc kỳ này</td></tr>'))+'</tbody></table></div></div>'
     +'<div class="footer-fixed" id="sig-footer">'
@@ -14770,12 +14801,19 @@ function fullRender(){
 
 function _pMonthIT(d){ if(!d) return ''; var s=String(d); return s.length>=7? s.slice(0,7): s; }
 function _loadInTransitXfers(){
-  if(typeof _supaOnline!=='undefined' && !_supaOnline){ window._itXfers=[]; return; }
-  fetch(SUPA_URL+'/rest/v1/transfers?select=from_unit,to_unit,drug,lot,exp,qty,period,transfer_date,receive_date,status&type=eq.dc2_to_dc&status=not.in.(cancelled,cancel_notif)&limit=5000',{headers:_supaHdr})
-    .then(function(r){return r.json();})
-    .then(function(j){ window._itXfers = Array.isArray(j)? j : []; if(typeof renderTP==='function') renderTP(); })
-    .catch(function(){ window._itXfers=[]; });
+  if(typeof _supaOnline!=='undefined' && !_supaOnline) return Promise.resolve(false);
+  return fetch(SUPA_URL+'/rest/v1/transfers?select=from_unit,to_unit,drug,lot,exp,qty,period,transfer_date,receive_date,status&type=eq.dc2_to_dc&status=not.in.(cancelled,cancel_notif,rejected)&limit=5000',{headers:_supaHdr,cache:'no-store'})
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(j){
+      if(!Array.isArray(j)) return false;
+      window._itXfers = j; window._itLoaded = true;
+      if(typeof renderTP==='function') renderTP();
+      return true;
+    })
+    .catch(function(){ return false; });
 }
+// Bảo đảm đã có phiếu điều chuyển trước khi tính tồn đầu toàn TP
+function _ensureInTransit(){ return window._itLoaded ? Promise.resolve(true) : _loadInTransitXfers(); }
 function _inTransitMapIT(periodKey){
   var m={}; var xf=window._itXfers;
   if(!periodKey || !Array.isArray(xf)) return m;
@@ -14836,8 +14874,8 @@ function renderTP(){
       c.tw  += (r.tinh||0);
       c.ntk += (r.ntk||0);
       c.dc3 += (r.dc3||0);
-      c.hh  += (r.hh||0);
     }
+    c.hh += (r.hh||0);
   }
 
   bvphData.filter(matchPeriod).forEach(function(r){
@@ -14860,8 +14898,30 @@ function renderTP(){
     map[k].open  += (r.open||0);
     map[k].sdAll += (r.sd||0);   // SD: cộng từ 22ĐV
     map[k].dcAll += (r.dc||0);   // Nhập ĐC nội bộ của đơn vị
-    // Nhập TW, tỉnh khác, dc3, hh của 22ĐV KHÔNG đưa vào bảng TP (chỉ lấy từ BVPH)
+    map[k].bvphHH += (r.hh||0);  // Hỏng/HH của đơn vị
+    // Nhập TW, tỉnh khác, dc3 của 22ĐV KHÔNG đưa vào bảng TP (chỉ lấy từ BVPH)
     _addContrib(k, r.unit||'(Không rõ đơn vị)', r, false);
+  });
+
+  // Hàng đang đi đường (đã xuất, chưa nhận) vẫn thuộc tồn toàn TP — cùng quy tắc với bản in
+  if(!window._itLoaded && !window._itLoading){
+    window._itLoading=true;
+    _loadInTransitXfers().then(function(){ window._itLoading=false; });
+  }
+  var _isMon = getSelectedPeriod().type!=='year', _perTP=_currentPeriodKey();
+  var _itMapIT = _isMon ? _inTransitMapIT(_perTP) : {}, _itMapPrevIT = _isMon ? _inTransitMapIT(_prevPeriodKey(_perTP)) : {};
+  window._itMapIT=_itMapIT;
+  if(Object.keys(map).length) Object.keys(_itMapPrevIT).forEach(function(k){
+    var t0=_itMapPrevIT[k].list[0], q=_itMapPrevIT[k].qty;
+    if(!map[k]) map[k]={drug:t0.drug,lot:t0.lot,exp:t0.exp||'',open:0,sdAll:0,bvphDC2:0,bvphDC3:0,bvphHH:0,twBvph:0,ntkBvph:0,dcAll:0};
+    map[k].open += q;
+    if(!contrib[k]) contrib[k]={};
+    contrib[k]['Hàng đang đi đường (từ kỳ trước)']={open:q,fin:0};
+  });
+  Object.keys(_itMapIT).forEach(function(k){
+    if(!map[k]) return;
+    if(!contrib[k]) contrib[k]={};
+    contrib[k]['Hàng đang đi đường (chưa nhận)']={open:0,fin:_itMapIT[k].qty};
   });
 
   var keys = Object.keys(map);
@@ -14889,7 +14949,7 @@ function renderTP(){
   var sO=0,sTW=0,sDC=0,sTIN=0,sSD=0,sDC3=0,sHH=0,sTOUT=0,sFin=0;
 
   var _finK={}; bvphData.filter(matchPeriod).concat(bcData.filter(matchPeriod)).forEach(function(rr){var kk=KEY(rr); _finK[kk]=(_finK[kk]||0)+calcRow(rr).final;});
-  window._finKIT=_finK; var _itMapIT=(typeof _currentPeriodKey==='function'?_inTransitMapIT(_currentPeriodKey()):{}); window._itMapIT=_itMapIT; var _itMapPrevIT=(typeof _prevPeriodKey==='function'&&typeof _currentPeriodKey==='function'?_inTransitMapIT(_prevPeriodKey(_currentPeriodKey())):{}); window._itMapPrevIT=_itMapPrevIT; if(typeof window._itXfers==='undefined'){ window._itXfers=[]; _loadInTransitXfers(); }
+  window._finKIT=_finK;
   keys.forEach(function(k, _i){
     var m   = map[k];
     var _dn = m.drug;
@@ -14899,13 +14959,13 @@ function renderTP(){
     var ntk = m.ntkBvph || 0;   // Nhập tỉnh khác (chỉ BVPH)
     var dc  = m.dcAll || 0;     // Nhập ĐC nội bộ (hiển thị, KHÔNG cộng vào tổng)
     var dc3 = m.bvphDC3 || 0;   // Xuất tỉnh khác (chỉ BVPH)
-    var hh  = m.bvphHH || 0;    // Hỏng/HH (chỉ BVPH)
+    var hh  = m.bvphHH || 0;    // Hỏng/HH (BVPH + 22ĐV)
     var sd  = m.sdAll || 0;     // SD toàn TP
     // Tổng nhập toàn TP = Nhập TW + Nhập tỉnh khác (nguồn từ ngoài TP).
     // Nhập ĐC nội bộ KHÔNG cộng vì là luân chuyển trong TP (tự triệt tiêu với xuất ĐC).
     var tin  = tw + ntk;
     var tout = sd + dc3 + hh;
-    var fin = (_finK[k]!==undefined ? _finK[k] : (m.open + tin - tout));
+    var fin = m.open + tin - tout;   // đúng công thức, khớp bản in
     var _itk=(_itMapIT[k]?_itMapIT[k].qty:0); var fcls = fin < 0 ? 'final-neg' : (fin < threshold.low ? 'final-low' : 'final-ok');
     var exp_ = isExpiredStr(m.exp);
     var expD = expToMMYYYY(m.exp);
@@ -14958,12 +15018,12 @@ function showTPDetail(idx, field){
   var d = _tpDetail[idx];
   if(!d) return;
   var META = {
-    open: {label:'Tồn đầu kỳ',       col:'#b7791f', bg:'#fffbeb', per:'open', note:'Cộng tồn đầu của Kho chính + các đơn vị tuyến'},
+    open: {label:'Tồn đầu kỳ',       col:'#b7791f', bg:'#fffbeb', per:'open', note:'Cộng tồn đầu của Kho chính + các đơn vị tuyến + hàng đang đi đường từ kỳ trước'},
     tw:   {label:'Nhập TW',          col:'#1e7e44', bg:'#f0fdf4', per:'tw',   note:'Chỉ ghi nhận tại Kho chính (BVPH)'},
     ntk:  {label:'Nhập tỉnh khác',   col:'#1e7e44', bg:'#f0fdf4', per:'ntk',  note:'Chỉ ghi nhận tại Kho chính (BVPH)'},
     sd:   {label:'Sử dụng',          col:'#c0392b', bg:'#fef2f2', per:'sd',   note:'Cộng số sử dụng của Kho chính + các đơn vị tuyến'},
     dc3:  {label:'Xuất tỉnh khác',   col:'#c0392b', bg:'#fef2f2', per:'dc3',  note:'Chỉ ghi nhận tại Kho chính (BVPH)'},
-    hh:   {label:'Hỏng / Hết hạn',   col:'#c0392b', bg:'#fef2f2', per:'hh',   note:'Chỉ ghi nhận tại Kho chính (BVPH)'},
+    hh:   {label:'Hỏng / Hết hạn',   col:'#c0392b', bg:'#fef2f2', per:'hh',   note:'Cộng hỏng/hết hạn của Kho chính + các đơn vị tuyến'},
     tin:  {label:'Tổng nhập',        col:'#1e7e44', bg:'#f0fdf4', formula:[['Nhập TW','tw','+'],['Nhập tỉnh khác','ntk','+']], note:'Nhập điều chuyển nội bộ không cộng vào (tự triệt tiêu trong toàn TP)'},
     tout: {label:'Tổng xuất',        col:'#c0392b', bg:'#fef2f2', formula:[['Sử dụng','sd','+'],['Xuất tỉnh khác','dc3','+'],['Hỏng/HH','hh','+']], note:'Xuất điều chuyển nội bộ không cộng vào (tự triệt tiêu trong toàn TP)'},
     fin:  {label:'Tồn cuối kỳ',      col:'#1d4ed8', bg:'#eff6ff', formula:[['Tồn đầu','open','+'],['Tổng nhập','tin','+'],['Tổng xuất','tout','−']], note:'Tồn cuối = Tồn đầu + Tổng nhập − Tổng xuất'}
@@ -15023,22 +15083,19 @@ function showTPDetail(idx, field){
       var _itKey = d.drug+'|'+d.lot+'|'+(d.exp||'');
       var _itm = (window._itMapIT && window._itMapIT[_itKey]) || {qty:0, list:[]};
       var _itQ = _itm.qty || 0; var _itL = _itm.list || [];
-      var _ext = (d.vals.open||0)+(d.vals.tin||0)-(d.vals.tout||0); var _gap = _ext - total;
       body += '<table style="width:100%;border-collapse:collapse;font-size:13px">'        + '<tr style="border-bottom:1px solid #f1f5f9;cursor:pointer" onclick="showTPDetail('+idx+',\'open\')"><td style="padding:8px 6px;color:#475569">Tồn đầu kỳ ›</td><td style="padding:8px 6px;text-align:right;font-weight:700;color:#1e293b">'+fmtNum(d.vals.open||0)+'</td></tr>'        + '<tr style="border-bottom:1px solid #f1f5f9;cursor:pointer" onclick="showTPDetail('+idx+',\'tin\')"><td style="padding:8px 6px;color:#475569"><span style="color:#94a3b8;font-weight:700;margin-right:6px">+</span>Tổng nhập ›</td><td style="padding:8px 6px;text-align:right;font-weight:700;color:#1e7e44">'+fmtNum(d.vals.tin||0)+'</td></tr>'        + '<tr style="border-bottom:1px solid #f1f5f9;cursor:pointer" onclick="showTPDetail('+idx+',\'tout\')"><td style="padding:8px 6px;color:#475569"><span style="color:#94a3b8;font-weight:700;margin-right:6px">−</span>Tổng xuất ›</td><td style="padding:8px 6px;text-align:right;font-weight:700;color:#c0392b">'+fmtNum(d.vals.tout||0)+'</td></tr>';
-      if(_gap !== 0){ body += '<tr style="border-bottom:1px solid #f1f5f9;cursor:pointer" onclick="var e=document.getElementById(\'itlist-'+idx+'\');if(e)e.style.display=(e.style.display===\'none\'?\'block\':\'none\')" title="Điều chuyển nội bộ đã xuất nhưng đơn vị nhận chưa xác nhận"><td style="padding:8px 6px;color:#475569"><span style="color:#b7791f;font-weight:700;margin-right:6px">−</span>Điều chuyển đi (chưa nhận) <span style="font-size:11px;color:#94a3b8">›</span></td><td style="padding:8px 6px;text-align:right;font-weight:700;color:#b7791f">'+fmtNum(_gap)+'</td></tr>'; }
       body += '<tr><td style="padding:10px 6px;font-weight:800;color:'+mt.col+'">= Tồn cuối toàn tỉnh</td><td style="padding:10px 6px;text-align:right;font-weight:800;font-size:16px;color:'+mt.col+'">'+fmtNum(total)+'</td></tr></table>';
-      body += '<div style="margin-top:8px;font-size:11px;color:#94a3b8;line-height:1.5">ℹ Tồn cuối = Tồn đầu + Tổng nhập − Tổng xuất − Điều chuyển đi chưa nhận. Nhờ vậy <b>tồn cuối kỳ này = tồn đầu kỳ sau</b>. Số điều chuyển đi khi được đơn vị nhận xác nhận sẽ thành Tổng nhập của kỳ sau.</div>';
-      if(_gap !== 0){
+      body += '<div style="margin-top:8px;font-size:11px;color:#94a3b8;line-height:1.5">ℹ Tồn cuối = Tồn đầu + Tổng nhập − Tổng xuất. Hàng đang đi đường giữa các đơn vị vẫn tính trong tồn toàn TP.</div>';
+      if(_itQ !== 0){
         var _expl=''; _itL.forEach(function(t){ _expl += '<div style="padding:7px 10px;border-bottom:1px dashed #fde68a;font-size:12px;color:#78350f;line-height:1.55"><b>'+fmtNum(t.qty||0)+' viên</b>: phiếu điều chuyển từ <b>'+escH(t.from_unit||'?')+'</b> → <b>'+escH(t.to_unit||'?')+'</b> đã trừ xuất tại '+escH(t.from_unit||'?')+' nhưng CHƯĂ được cộng vào kho '+escH(t.to_unit||'?')+' vì thuốc đang được vận chuyển <span style="color:#a16207">(Lô '+escH(t.lot||'')+(t.exp?', HD '+expToMMYYYY(t.exp):'')+', xuất '+escH(t.transfer_date||t.period||'')+(t.receive_date?', dự kiến nhận '+escH(t.receive_date):'')+').</span></div>'; });
-        body += '<div id="itlist-'+idx+'" style="margin-top:6px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;overflow:hidden"><div style="padding:7px 10px;background:#fef3c7;font-size:12px;font-weight:800;color:#92400e">'+fmtNum(_gap)+' viên điều chuyển đi chưa được nhận</div>'+(_expl||'<div style="padding:7px 10px;font-size:12px;color:#78350f">(Không có chi tiết phiếu)</div>')+'</div>';
-        var _res=_gap-_itQ; if(Math.abs(_res)>=1){ body += '<div style="margin-top:6px;padding:8px 12px;background:#fdecec;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#c0392b"><b>⚠ Lệch '+fmtNum(Math.abs(_res))+' viên</b> giữa sổ điều chuyển ('+fmtNum(_itQ)+' viên) và số làm lệch tồn ('+fmtNum(_gap)+' viên). Cần kiểm tra lại.</div>'; }
+        body += '<div id="itlist-'+idx+'" style="margin-top:6px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;overflow:hidden"><div style="padding:7px 10px;background:#fef3c7;font-size:12px;font-weight:800;color:#92400e">'+fmtNum(_itQ)+' viên điều chuyển đi chưa được nhận</div>'+(_expl||'<div style="padding:7px 10px;font-size:12px;color:#78350f">(Không có chi tiết phiếu)</div>')+'</div>';
       }
       body += '<div style="margin-top:14px;padding-top:10px;border-top:2px dashed #e2e8f0">'
         +'<div style="font-size:11px;font-weight:800;color:'+mt.col+';text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">Đối chiếu: Tồn cuối từng đơn vị</div>'
         + ut.html;
       if(ut.n > 0){
         var diff = total - ut.sum;
-        if(Math.abs(diff) < 1){ body += '<div style="margin-top:8px;padding:8px 12px;background:#eafaf0;border:1px solid #a7f3d0;border-radius:8px;font-size:12px;font-weight:700;color:#1e7e44">✓ KHỚP — Σ tồn cuối các đơn vị = Tồn cuối toàn tỉnh ('+fmtNum(total)+')</div>'; }
+        if(Math.abs(diff) < 1){ body += '<div style="margin-top:8px;padding:8px 12px;background:#eafaf0;border:1px solid #a7f3d0;border-radius:8px;font-size:12px;font-weight:700;color:#1e7e44">✓ KHỚP — Σ tồn cuối các đơn vị + hàng đi đường = Tồn cuối toàn tỉnh ('+fmtNum(total)+')</div>'; }
         else { body += '<div style="margin-top:8px;padding:8px 12px;background:#fdecec;border:1px solid #fecaca;border-radius:8px;font-size:12px;font-weight:700;color:#c0392b">⚠ LỆCH '+fmtNum(Math.abs(diff))+' viên (Σ đơn vị '+fmtNum(ut.sum)+' vs toàn tỉnh '+fmtNum(total)+').</div>'; }
       }
       body += '</div>';
