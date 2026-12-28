@@ -5673,58 +5673,35 @@ function _tqMonKey(){
 // ────────────────────────────────────────────────────────────
 // TỔNG HỢP TOÀN TỈNH theo lô (drug|lot|exp) — DÙNG CHUNG cho Tổng quan + bảng TP.
 // Quy tắc toàn tỉnh (giống renderTP):
-//   - Tồn đầu  = Σ tồn đầu mọi đơn vị (BVPH + 22ĐV)
+//   - Tồn đầu  = Σ tồn đầu mọi đơn vị (BVPH + 22ĐV) + hàng đi đường từ kỳ trước
 //   - Nhập     = Nhập TW + Nhập tỉnh khác (CHỈ từ BVPH — nguồn ngoài TP).
 //                Nhập ĐC nội bộ (dc) KHÔNG cộng (luân chuyển trong TP, tự triệt tiêu).
-//   - Xuất     = Sử dụng (Σ toàn TP) + Xuất tỉnh khác (chỉ BVPH) + Hỏng/HH (chỉ BVPH).
+//   - Xuất     = Sử dụng (Σ toàn TP) + Xuất tỉnh khác (chỉ BVPH) + Hỏng/HH (Σ toàn TP).
 //                Xuất Tổ CL (dc2) KHÔNG tính (là luân chuyển BVPH→tuyến, nội bộ TP).
 //   - Tồn cuối = Tồn đầu + Nhập − Xuất
 // Trả về { byLot: {key->{drug,lot,exp,open,tin,tout,final}}, byDrug: {drug->{open,tin,tout,final}} }
 // ────────────────────────────────────────────────────────────
 function _aggProvince(bvphRows, bcRows){
-  var KEY = function(r){ return (r.drug||'')+'|'+(r.lot||'')+'|'+(r.exp||''); };
-  var map = {};
-
-  // BVPH: lấy đủ tw, ntk, dc2, dc3, hh, sd, dc, open
-  bvphRows.forEach(function(r){
-    var k = KEY(r);
-    if(!map[k]) map[k] = {drug:r.drug, lot:r.lot, exp:r.exp, open:0, tw:0, ntk:0, dc:0, sd:0, dc2:0, dc3:0, hh:0};
-    map[k].open += (r.open||0);
-    map[k].tw   += (r.tinh||0);
-    map[k].ntk  += (r.ntk||0);
-    map[k].dc   += (r.dc||0);
-    map[k].sd   += (r.sd||0);
-    map[k].dc2  += (r.dc2||0);
-    map[k].dc3  += (r.dc3||0);
-    map[k].hh   += (r.hh||0);
+  // Dùng chung _buildToanTinhRows với bảng toàn TP, bản in và Excel → số luôn khớp.
+  // Nhiều kỳ (cả năm): tồn đầu của kỳ đầu, nhập/xuất cộng dồn, tồn cuối của kỳ cuối.
+  var byLot = {}, byDrug = {}, pers = {};
+  bvphRows.concat(bcRows).forEach(function(r){ pers[r.bcMonth||''] = r.bcMonth; });
+  var pl = Object.keys(pers).sort();
+  pl.forEach(function(p, pi){
+    _buildToanTinhRows(bvphRows, bcRows, pers[p]).forEach(function(r){
+      var k = (r.drug||'')+'|'+(r.lot||'')+'|'+(r.exp||'');
+      var tin = r.tinh + r.ntk, tout = r.sd + r.dc3 + r.hh;
+      var L = byLot[k] || (byLot[k] = {drug:r.drug, lot:r.lot, exp:r.exp, open:0, tin:0, tout:0, final:0});
+      if(pi===0) L.open = r.open;
+      L.tin += tin; L.tout += tout;
+      if(pi===pl.length-1) L.final = r.open + tin - tout;
+    });
   });
-
-  // 22ĐV: chỉ open, sd, dc (nội bộ). tinh/ntk/dc3/hh của tuyến KHÔNG vào toàn tỉnh.
-  bcRows.forEach(function(r){
-    var k = KEY(r);
-    if(!map[k]) map[k] = {drug:r.drug, lot:r.lot, exp:r.exp, open:0, tw:0, ntk:0, dc:0, sd:0, dc2:0, dc3:0, hh:0};
-    map[k].open += (r.open||0);
-    map[k].sd   += (r.sd||0);
-    map[k].dc   += (r.dc||0);
+  Object.keys(byLot).forEach(function(k){
+    var L = byLot[k], d = L.drug || '(không tên)';
+    var D = byDrug[d] || (byDrug[d] = {open:0, tin:0, tout:0, final:0});
+    D.open += L.open; D.tin += L.tin; D.tout += L.tout; D.final += L.final;
   });
-
-  var _finK={}; bvphRows.concat(bcRows).forEach(function(rr){var kk=KEY(rr); _finK[kk]=(_finK[kk]||0)+calcRow(rr).final;});
-  var byLot = {}, byDrug = {};
-  Object.keys(map).forEach(function(k){
-    var m   = map[k];
-    var tin  = m.tw + m.ntk;          // nhập từ ngoài TP
-    var tout = m.sd + m.dc3 + m.hh;   // xuất thật (sử dụng + tỉnh khác + hỏng), KHÔNG dc2
-    var fin = (_finK[k]!==undefined ? _finK[k] : (m.open + tin - tout));
-    byLot[k] = {drug:m.drug, lot:m.lot, exp:m.exp, open:m.open, tin:tin, tout:tout, final:fin};
-
-    var d = m.drug || '(không tên)';
-    if(!byDrug[d]) byDrug[d] = {open:0, tin:0, tout:0, final:0};
-    byDrug[d].open  += m.open;
-    byDrug[d].tin   += tin;
-    byDrug[d].tout  += tout;
-    byDrug[d].final += fin;
-  });
-
   return {byLot:byLot, byDrug:byDrug};
 }
 
@@ -6375,11 +6352,8 @@ function updateAlerts(){
   var allRows=bvphData.filter(matchTQPeriod).concat(bcData.filter(matchTQPeriod));
 
   // ── Tồn kho thấp: gom tồn cuối theo tên thuốc ──
-  var lowMap={};
-  allRows.forEach(function(r){
-    var c=calcRow(r);
-    lowMap[r.drug]=(lowMap[r.drug]||0)+c.final;
-  });
+  var lowMap={}, _aggLow=_aggProvince(bvphData.filter(matchTQPeriod), bcData.filter(matchTQPeriod)).byDrug;
+  Object.keys(_aggLow).forEach(function(d){ lowMap[d]=_aggLow[d].final; });
   var lowList=[];
   Object.keys(lowMap).forEach(function(d){
     if(lowMap[d]<threshold.low && lowMap[d]>=0) lowList.push({name:d,qty:lowMap[d]});
@@ -14750,6 +14724,7 @@ function _loadInTransitXfers(){
       if(!Array.isArray(j)) return false;
       window._itXfers = j; window._itLoaded = true;
       if(typeof renderTP==='function') renderTP();
+      try{ if(typeof renderTQ==='function') renderTQ(); }catch(eTQ){}
       return true;
     })
     .catch(function(){ return false; });
@@ -15458,8 +15433,11 @@ function _calcAMC(drugName, unitFilter, nMonths, currentPeriodKey){
 function _getTonCuoi(drugName, unitFilter, periodKey){
   var rows = [];
   if(unitFilter === '__all__'){
-    rows = bvphData.filter(function(r){ return r.bcMonth===periodKey && r.drug===drugName; })
-      .concat(bcData.filter(function(r){ return r.bcMonth===periodKey && r.drug===drugName; }));
+    var _f = function(r){ return r.bcMonth===periodKey && r.drug===drugName; };
+    var _bR = bvphData.filter(_f), _cR = bcData.filter(_f);
+    if(!_bR.length && !_cR.length) return 0;
+    var _d = _aggProvince(_bR, _cR).byDrug[drugName];   // toàn TP: khớp bảng Tổng hợp theo thuốc
+    return _d ? _d.final : 0;
   } else if(unitFilter === 'bvph'){
     rows = bvphData.filter(function(r){ return r.bcMonth===periodKey && r.drug===drugName; });
   } else {
