@@ -3393,7 +3393,7 @@ function showLockManager(){
           var _hd=Object.assign({},_supaHdr,{'Content-Type':'application/json','Prefer':'return=minimal'});
           for(var _pi=0;_pi<_dc2Patches.length;_pi++){
             var _pt=_dc2Patches[_pi];
-            await fetch(SUPA_URL+'/rest/v1/reports?period=eq.'+encodeURIComponent(periodKey)+'&unit=eq.'+encodeURIComponent(BVPH)+'&drug=eq.'+encodeURIComponent(_pt.drug)+'&lot=eq.'+encodeURIComponent(_pt.lot)+'&exp=eq.'+encodeURIComponent(_pt.exp),
+            await fetch(SUPA_URL+'/rest/v1/reports?period=eq.'+encodeURIComponent(periodKey)+'&unit=in.'+encodeURIComponent('("bvph","'+BVPH+'")')+'&drug=eq.'+encodeURIComponent(_pt.drug)+'&lot=eq.'+encodeURIComponent(_pt.lot)+'&exp=eq.'+encodeURIComponent(_pt.exp),
               {method:'PATCH',headers:_hd,body:JSON.stringify({dc2:_pt.dc2})});
           }
         }
@@ -7905,7 +7905,7 @@ async function _syncBVPHDc2ToCloud(periodKey){
     for(var i=0; i<patches.length; i++){
       var pt = patches[i];
       var pUrl = SUPA_URL+'/rest/v1/reports?period=eq.'+encodeURIComponent(periodKey)
-        +'&unit=eq.'+encodeURIComponent(BVPH)
+        +'&unit=in.'+encodeURIComponent('("bvph","'+BVPH+'")')   // kho chính lưu trên cloud là 'bvph'
         +'&drug=eq.'+encodeURIComponent(pt.drug)
         +'&lot=eq.'+encodeURIComponent(pt.lot)
         +'&exp=eq.'+encodeURIComponent(pt.exp);
