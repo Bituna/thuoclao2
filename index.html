@@ -13058,7 +13058,14 @@ function _showPrintUnitPicker(periodKey){
   btnC.onclick=function(){ ov.remove(); };
   var btnO=document.createElement('button'); btnO.textContent='🖨 In ngay';
   btnO.style.cssText='padding:8px 20px;border:none;border-radius:18px;background:#c0392b;color:white;cursor:pointer;font-size:13px;font-weight:700';
-  btnO.onclick=async function(){
+  // Xuất Excel đúng mẫu bản in — chỉ với bản tổng hợp toàn TP
+  var btnX=document.createElement('button'); btnX.id='_picker_xls'; btnX.textContent='📊 Xuất Excel';
+  btnX.style.cssText='padding:8px 18px;border:none;border-radius:18px;background:#1d6f42;color:white;cursor:pointer;font-size:13px;font-weight:700';
+  function _syncBtnX(){ btnX.style.display=(role==='admin' && sel.value==='__tinh__')?'':'none'; }
+  sel.addEventListener('change',_syncBtnX); _syncBtnX();
+  btnX.onclick=function(){ _runPicker(true); };
+  btnO.onclick=function(){ _runPicker(false); };
+  async function _runPicker(toExcel){
     var hideTCL=!chk.checked;
     var printPeriod = pYearInp.value + '-' + pMonthSel.value;
     ov.remove();
@@ -13110,6 +13117,7 @@ function _showPrintUnitPicker(periodKey){
         var t=_lockTok(r.unit); if(!t || _uSeen[t]) return; _uSeen[t]=true;
         if(!_isLockedIn(_lpT, printPeriod, r.unit)) _notLocked.push(t);
       });
+      if(toExcel){ _exportTinhExcel(aggRows, printPeriod, hideTCL, _notLocked.length); return; }
       if(_notLocked.length){
         var _nl = _notLocked.map(function(t){ return '• '+_displayUnit(t==='bvph'?BVPH:t); }).join('<br>');
         _confirmModal('Chưa thể in bản chính thức',
@@ -13202,7 +13210,7 @@ function _showPrintUnitPicker(periodKey){
       _doPrint(unit, printBcData.filter(function(r){ return r.bcMonth===printPeriod&&r.unit===unit; }), printPeriod, hideTCL);
     }
   };
-  btnRow.appendChild(btnC); btnRow.appendChild(btnO);
+  btnRow.appendChild(btnC); btnRow.appendChild(btnX); btnRow.appendChild(btnO);
   ppBody.appendChild(pLabel); ppBody.appendChild(pWrap);
   ppBody.appendChild(lbl); ppBody.appendChild(sel);
   ppBody.appendChild(chkWrap); ppBody.appendChild(btnRow);
@@ -13542,7 +13550,137 @@ function _doPrint(unitName, rows, periodKey, hideTCL, opts){
   }
 }
 
-function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConfirm){
+// ============================================================
+// EXCEL TOÀN TP ĐÚNG MẪU BẢN IN (khổ A4 ngang, kẻ khung, khối ký)
+// Dùng cùng số liệu với bản in; cột Cộng và Tồn cuối là công thức Excel.
+// ============================================================
+var _excelJsP=null;
+function _loadExcelJS(){
+  if(window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  if(_excelJsP) return _excelJsP;
+  function one(src){ return new Promise(function(ok,no){
+    var e=document.createElement('script'); e.src=src;
+    e.onload=function(){ window.ExcelJS?ok(window.ExcelJS):no(new Error('ExcelJS')); };
+    e.onerror=function(){ e.remove(); no(new Error('ExcelJS')); };
+    document.head.appendChild(e);
+  }); }
+  _excelJsP=one('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js')
+    .catch(function(){ return one('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js'); })
+    .catch(function(e){ _excelJsP=null; throw e; });
+  return _excelJsP;
+}
+
+function _exportTinhExcel(rows, periodKey, hideTCL, notLockedCount){
+  var p=periodKey.split('-'), year=parseInt(p[0]), month=parseInt(p[1]), today=new Date();
+  var go=async function(d){
+    try{
+      toast('Đang tạo file Excel...','#1a5276');
+      var EJ=await _loadExcelJS();
+      var wb=_buildTinhWorkbook(EJ, rows, month, year, d, hideTCL, notLockedCount>0);
+      var buf=await wb.xlsx.writeBuffer();
+      var name='BaoCao_ToanTP_T'+month+'-'+year+(notLockedCount?'_BAN_NHAP':'')+'.xlsx';
+      var a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+      a.download=name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(a.href); }, 10000);
+      if(notLockedCount) toast('✓ Đã xuất '+name+' — BẢN NHÁP vì còn '+notLockedCount+' đơn vị chưa chốt','var(--warning)');
+      else toast('✓ Đã xuất: '+name,'#1d6f42');
+    }catch(e){
+      console.error('Xuất Excel toàn TP lỗi', e);
+      toast('Chưa xuất được Excel. Kiểm tra mạng rồi thử lại.','var(--danger)');
+    }
+  };
+  if(today > new Date(year, month, 5)) _confirmPrintDate('Thành phố Hải Phòng', rows, periodKey, month, year, today, go, true);
+  else go(today);
+}
+
+function _buildTinhWorkbook(EJ, rows, month, year, signDate, hideTCL, isDraft){
+  var hash=_printHash(rows);
+  rows=_sortByDrugLot(rows).filter(function(r){ return !_isZeroRow(r); });
+  var wb=new EJ.Workbook();
+  var ws=wb.addWorksheet('Toàn TP T'+month+'-'+year,{
+    pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:1,horizontalCentered:true,
+      margins:{left:0.3,right:0.3,top:0.3,bottom:0.3,header:0,footer:0}},
+    views:[{showGridLines:false}]
+  });
+  // A STT · B tên · C ĐVT · D nguồn · E lô · F hạn · G tồn đầu · H-K nhập · L-P xuất · Q tồn cuối · R ghi chú
+  [5,26,7,8,16,11,11,10,12,8,14,11,12,9,12,19,15,10].forEach(function(w,i){ ws.getColumn(i+1).width=w; });
+  var F='Times New Roman', thin={style:'thin',color:{argb:'FF000000'}}, box={top:thin,left:thin,bottom:thin,right:thin};
+  function put(range, v, o){
+    o=o||{};
+    if(range.indexOf(':')>0) ws.mergeCells(range);
+    var c=ws.getCell(range.split(':')[0]);
+    c.value=v;
+    c.font={name:F,size:o.sz||10,bold:!!o.b,italic:!!o.i,color:{argb:o.color||'FF000000'}};
+    c.alignment={horizontal:o.h||'center',vertical:'middle',wrapText:o.wrap!==false};
+    return c;
+  }
+  put('A1:I1','BỘ Y TẾ',{sz:13,b:1});
+  put('A2:I2','Chương trình Chống Lao quốc gia',{sz:11});
+  put('A3:R3','BÁO CÁO SỬ DỤNG THUỐC ĐIỀU TRỊ LAO KHÁNG THUỐC',{sz:14,b:1});
+  put('A4:F4','Đơn vị: Thành phố Hải Phòng',{sz:11,b:1,h:'left'});
+  put('G4:L4','Thành phố Hải Phòng',{sz:11,b:1});
+  put('M4:R4','Báo cáo tháng '+month+' năm '+year,{sz:11,b:1,h:'right'});
+  if(isDraft) put('M1:R1','BẢN NHÁP',{sz:14,b:1,h:'right',color:'FFC00000'});
+  ws.getRow(3).height=24; ws.getRow(4).height=18;
+
+  var H={b:1,sz:10};
+  put('A5:A7','STT',H); put('B5:B7','Tên thuốc/hàm lượng',H); put('C5:C7','Đơn vị tính',H); put('D5:D7','Nguồn kinh phí',H);
+  put('E5:E7','Lô sản xuất',H); put('F5:F7','Hạn sử dụng',H); put('G5:G6','Tồn đầu kỳ',H);
+  put('H5:K5','Nhập trong kỳ',H); put('L5:P5','Xuất trong kỳ',H); put('Q5:Q6','Tồn cuối kỳ',H); put('R5:R7','Ghi chú',H);
+  ['Nhập TW','Điều chuyển/ trả lại','Thừa','Cộng','Xuất sử dụng','Điều chuyển/ trả lại','Hỏng, vỡ, thiếu','Thuốc quá hạn chờ hủy','Cộng']
+    .forEach(function(t,i){ put(String.fromCharCode(72+i)+'6',t,H); });
+  ['(a)','(b)','(c)','(d)','(e)=(b)+(c)+(d)','(f)','(g)','(h)','(i)','(j)=(f)+(g)+(h)+(i)','(k)=(a)+(e)−(j)']
+    .forEach(function(t,i){ put(String.fromCharCode(71+i)+'7',t,{b:1,sz:8}); });
+  ws.getRow(5).height=16; ws.getRow(6).height=40; ws.getRow(7).height=16;
+
+  var FIRST=8, n=FIRST, stt=0, i=0;
+  while(i<rows.length){
+    var j=i; while(j<rows.length && rows[j].drug===rows[i].drug) j++;
+    var a=n, b=n+(j-i)-1; stt++;
+    var rg=function(c){ return a===b ? c+a : c+a+':'+c+b; };
+    put(rg('A'),stt,{b:1}); put(rg('B'),rows[i].drug,{b:1,h:'left'});
+    put(rg('C'),'Viên'); put(rg('D'),rows[i].note||'QTC');
+    for(;i<j;i++,n++){
+      var r=rows[i], ep=String(r.exp||'').split('-');
+      var open=r.open||0, tw=r.tinh||0, dcN=(r.dc||0)+(r.ntk||0), sd=r.sd||0, dcX=(r.dc2||0)+(r.dc3||0), hh=r.hh||0;
+      var nhap=tw+dcN, xuat=sd+dcX+hh;
+      put('E'+n,String(r.lot||'')); put('F'+n,ep.length>=2?ep[1]+'/'+ep[0]:String(r.exp||''));
+      ws.getCell('E'+n).numFmt='@'; ws.getCell('F'+n).numFmt='@';
+      put('G'+n,open,{b:1}); put('H'+n,tw); put('I'+n,dcN); put('J'+n,null);
+      put('K'+n,{formula:'SUM(H'+n+':J'+n+')',result:nhap},{b:1});
+      put('L'+n,sd); put('M'+n,dcX); put('N'+n,hh); put('O'+n,null);
+      put('P'+n,{formula:'SUM(L'+n+':O'+n+')',result:xuat},{b:1});
+      put('Q'+n,{formula:'G'+n+'+K'+n+'-P'+n,result:open+nhap-xuat},{b:1});
+      put('R'+n,null);
+      'GHIJKLMNOP'.split('').forEach(function(c){ ws.getCell(c+n).numFmt='#,##0'; });
+      ws.getCell('Q'+n).numFmt='#,##0;-#,##0;"-"';
+      ws.getRow(n).height=16;
+    }
+  }
+  for(var y=5;y<n;y++) for(var x=1;x<=18;x++) ws.getCell(y,x).border=box;
+
+  // Khối ký — giống bản in
+  var ph='';
+  if(typeof ACCOUNTS!=='undefined'){ var acc=ACCOUNTS.find(function(z){ return z.role==='bvph'; }); if(acc && acc.name) ph=acc.name; }
+  var q=n+1;
+  var S=hideTCL ? [['A','F'],['G','L'],['M','R']] : [['A','D'],['E','I'],['J','N'],['O','R']];
+  var T=hideTCL ? ['Người lập báo cáo','Trưởng khoa Dược','Thủ trưởng đơn vị']
+                : ['Người lập báo cáo','Trưởng khoa Dược','Bác sĩ phụ trách TCL','Thủ trưởng đơn vị'];
+  var L=S[S.length-1];
+  put((hideTCL?'M':'N')+q+':R'+q,'Hải Phòng, ngày '+('0'+signDate.getDate()).slice(-2)+' tháng '+(signDate.getMonth()+1)+' năm '+signDate.getFullYear(),{sz:11,i:1});
+  S.forEach(function(c,k){ put(c[0]+(q+1)+':'+c[1]+(q+1),T[k],{sz:11,b:1}); });
+  put(L[0]+(q+2)+':'+L[1]+(q+2),'( Ký tên, đóng dấu)',{sz:10,i:1});
+  ws.getRow(q+3).height=48;
+  if(ph) put(S[0][0]+(q+4)+':'+S[0][1]+(q+4),ph,{sz:11,b:1});
+  var now=new Date(), p2=function(v){ return ('0'+v).slice(-2); };
+  put('A'+(q+5)+':R'+(q+5),(isDraft?'BẢN NHÁP · ':'')+'Mã: '+hash+' · '+p2(now.getDate())+'/'+p2(now.getMonth()+1)+'/'+now.getFullYear()+' '+p2(now.getHours())+':'+p2(now.getMinutes()),
+    {sz:8,h:'left',color:isDraft?'FFC00000':'FF555555'});
+  ws.pageSetup.printArea='A1:R'+(q+5);
+  return wb;
+}
+
+function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConfirm, isXls){
   var old=document.getElementById('_print_date_modal'); if(old) old.remove();
   var ov=document.createElement('div'); ov.id='_print_date_modal';
   ov.className='app-popup';ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:999999;display:flex;align-items:center;justify-content:center';
@@ -13554,7 +13692,7 @@ function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConf
   var hdrPrint = document.createElement('div');
   hdrPrint.style.cssText='background:#fffbeb;border-bottom:2px solid #b9770e;padding:14px 18px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-shrink:0';
   hdrPrint.innerHTML='<div>'
-    +'<div style="font-size:11px;font-weight:700;color:#b9770e;text-transform:uppercase;letter-spacing:.5px">Xác nhận in báo cáo</div>'
+    +'<div style="font-size:11px;font-weight:700;color:#b9770e;text-transform:uppercase;letter-spacing:.5px">'+(isXls?'Ngày ký trên file Excel':'Xác nhận in báo cáo')+'</div>'
     +'<div style="font-size:14px;font-weight:700;color:#1e293b;margin-top:3px">'+unitName+' · Tháng '+month+'/'+year+'</div>'
     +'</div>'
     +'<button onclick="this.closest(\'.app-popup\').remove()" style="background:none;border:none;font-size:20px;color:#94a3b8;cursor:pointer;line-height:1;padding:2px 4px">×</button>';
@@ -13567,7 +13705,7 @@ function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConf
   var warn=document.createElement('div');
   warn.style.cssText='background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:12px 14px;margin-bottom:16px;font-size:13px;color:#856404';
   warn.innerHTML='⚠ <b>Báo cáo tháng '+month+'/'+year+'</b> phải nộp trước ngày <b>05/'+(month===12?'01/'+(year+1):('0'+(month+1)).slice(-2)+'/'+year)+'</b>.<br><br>'
-    +'Báo cáo này phải nộp trước ngày 5 hàng tháng, bạn có muốn in ngày hôm nay không?';
+    +'Báo cáo này phải nộp trước ngày 5 hàng tháng, bạn có muốn '+(isXls?'ghi':'in')+' ngày hôm nay không?';
 
   var btnRow=document.createElement('div'); btnRow.style.cssText='display:flex;gap:10px;justify-content:flex-end;margin-top:16px';
 
@@ -13578,20 +13716,20 @@ function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConf
     dateSection.style.display='';
   };
 
-  var btnYes=document.createElement('button'); btnYes.textContent='Có — In ngày hôm nay';
+  var btnYes=document.createElement('button'); btnYes.textContent=isXls?'Có — Ghi ngày hôm nay':'Có — In ngày hôm nay';
   btnYes.style.cssText='padding:8px 16px;border:none;border-radius:18px;background:#c0392b;color:white;cursor:pointer;font-size:13px;font-weight:600';
   btnYes.onclick=function(){ ov.remove(); onConfirm(today); };
 
   var dateSection=document.createElement('div'); dateSection.style.display='none';
   var dateLbl=document.createElement('div'); dateLbl.style.cssText='font-size:12px;font-weight:600;color:#333;margin-bottom:6px;margin-top:12px';
-  dateLbl.textContent='Chọn ngày in báo cáo:';
+  dateLbl.textContent=isXls?'Chọn ngày ký báo cáo:':'Chọn ngày in báo cáo:';
   var dateInp=document.createElement('input'); dateInp.type='date';
   var d5=new Date(year, month, 5);
   dateInp.value=d5.toISOString().slice(0,10);
   dateInp.style.cssText='width:100%;padding:8px;border:1px solid #cbd5e0;border-radius:7px;font-size:13px;margin-bottom:12px;box-sizing:border-box';
   dateSection.appendChild(dateLbl); dateSection.appendChild(dateInp);
 
-  var btnConfirm=document.createElement('button'); btnConfirm.textContent='🖨 In với ngày này';
+  var btnConfirm=document.createElement('button'); btnConfirm.textContent=isXls?'📊 Xuất với ngày này':'🖨 In với ngày này';
   btnConfirm.style.cssText='padding:9px 18px;border:none;border-radius:18px;background:#c0392b;color:white;cursor:pointer;font-size:13px;font-weight:600;width:100%';
   btnConfirm.onclick=function(){
     var chosen=new Date(dateInp.value);
