@@ -13058,11 +13058,9 @@ function _showPrintUnitPicker(periodKey){
   btnC.onclick=function(){ ov.remove(); };
   var btnO=document.createElement('button'); btnO.textContent='🖨 In ngay';
   btnO.style.cssText='padding:8px 20px;border:none;border-radius:18px;background:#c0392b;color:white;cursor:pointer;font-size:13px;font-weight:700';
-  // Xuất Excel đúng mẫu bản in — chỉ với bản tổng hợp toàn TP
+  // Xuất Excel đúng mẫu bản in — toàn TP, kho chính và từng đơn vị (không khóa kỳ)
   var btnX=document.createElement('button'); btnX.id='_picker_xls'; btnX.textContent='📊 Xuất Excel';
   btnX.style.cssText='padding:8px 18px;border:none;border-radius:18px;background:#1d6f42;color:white;cursor:pointer;font-size:13px;font-weight:700';
-  function _syncBtnX(){ btnX.style.display=(role==='admin' && sel.value==='__tinh__')?'':'none'; }
-  sel.addEventListener('change',_syncBtnX); _syncBtnX();
   btnX.onclick=function(){ _runPicker(true); };
   btnO.onclick=function(){ _runPicker(false); };
   async function _runPicker(toExcel){
@@ -13117,7 +13115,7 @@ function _showPrintUnitPicker(periodKey){
         var t=_lockTok(r.unit); if(!t || _uSeen[t]) return; _uSeen[t]=true;
         if(!_isLockedIn(_lpT, printPeriod, r.unit)) _notLocked.push(t);
       });
-      if(toExcel){ _exportTinhExcel(aggRows, printPeriod, hideTCL, _notLocked.length); return; }
+      if(toExcel){ _exportPrintExcel('Thành phố Hải Phòng', aggRows, printPeriod, hideTCL, _notLocked.length); return; }
       if(_notLocked.length){
         var _nl = _notLocked.map(function(t){ return '• '+_displayUnit(t==='bvph'?BVPH:t); }).join('<br>');
         _confirmModal('Chưa thể in bản chính thức',
@@ -13128,6 +13126,20 @@ function _showPrintUnitPicker(periodKey){
         return;
       }
       _doPrint('Thành phố Hải Phòng', aggRows, printPeriod, hideTCL);
+      return;
+    }
+
+    // ── XUẤT EXCEL kho chính / đơn vị: cùng dòng số liệu với bản in, KHÔNG khóa kỳ ──
+    if(toExcel){
+      var _isKho = (unit==='bvph'||unit===BVPH), _uName = _isKho ? BVPH : unit;
+      var _xRows = _isKho
+        ? _rowsForPrintScope('bvph', printPeriod, printBvphData.concat(printBcData))
+        : printBcData.filter(function(r){ return r.bcMonth===printPeriod&&r.unit===unit; });
+      if(!_xRows.length && !noUsagePeriods[printPeriod+'_'+_lockTok(_uName)] && !noUsagePeriods[printPeriod+'_'+_uName]){
+        toast('Không có dữ liệu kỳ '+printPeriod+'!','var(--warning)'); return;
+      }
+      var _lpX = await _effectiveLocked();
+      _exportPrintExcel(_uName, _xRows, printPeriod, hideTCL, _isLockedIn(_lpX, printPeriod, _uName) ? 0 : 1);
       return;
     }
 
@@ -13551,7 +13563,7 @@ function _doPrint(unitName, rows, periodKey, hideTCL, opts){
 }
 
 // ============================================================
-// EXCEL TOÀN TP ĐÚNG MẪU BẢN IN (khổ A4 ngang, kẻ khung, khối ký)
+// EXCEL ĐÚNG MẪU BẢN IN: toàn TP, kho chính, từng đơn vị (khổ A4 ngang, kẻ khung, khối ký)
 // Dùng cùng số liệu với bản in; cột Cộng và Tồn cuối là công thức Excel.
 // ============================================================
 var _excelJsP=null;
@@ -13570,41 +13582,48 @@ function _loadExcelJS(){
   return _excelJsP;
 }
 
-function _exportTinhExcel(rows, periodKey, hideTCL, notLockedCount){
+function _exportPrintExcel(unitName, rows, periodKey, hideTCL, notLockedCount){
   var p=periodKey.split('-'), year=parseInt(p[0]), month=parseInt(p[1]), today=new Date();
+  var isTinh=_printScopeOf(unitName, rows)==='tinh';
+  var tag=isTinh ? 'ToanTP' : _displayUnit(unitName).replace(/trung\s*tâm\s*y\s*tế/i,'TTYT').replace(/bệnh\s*viện/i,'BV')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').replace(/[^a-zA-Z0-9]+/g,' ').trim().replace(/ /g,'_');
   var go=async function(d){
     try{
       toast('Đang tạo file Excel...','#1a5276');
       var EJ=await _loadExcelJS();
-      var wb=_buildTinhWorkbook(EJ, rows, month, year, d, hideTCL, notLockedCount>0);
+      var wb=_buildPrintWorkbook(EJ, unitName, rows, periodKey, d, hideTCL, notLockedCount>0);
       var buf=await wb.xlsx.writeBuffer();
-      var name='BaoCao_ToanTP_T'+month+'-'+year+(notLockedCount?'_BAN_NHAP':'')+'.xlsx';
+      var name='BaoCao_'+tag+'_T'+month+'-'+year+(notLockedCount?'_BAN_NHAP':'')+'.xlsx';
       var a=document.createElement('a');
       a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
       a.download=name; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function(){ URL.revokeObjectURL(a.href); }, 10000);
-      if(notLockedCount) toast('✓ Đã xuất '+name+' — BẢN NHÁP vì còn '+notLockedCount+' đơn vị chưa chốt','var(--warning)');
+      if(notLockedCount) toast('✓ Đã xuất '+name+' — BẢN NHÁP vì '+(isTinh?'còn '+notLockedCount+' đơn vị':'kỳ này')+' chưa chốt','var(--warning)');
       else toast('✓ Đã xuất: '+name,'#1d6f42');
     }catch(e){
-      console.error('Xuất Excel toàn TP lỗi', e);
+      console.error('Xuất Excel mẫu in lỗi', e);
       toast('Chưa xuất được Excel. Kiểm tra mạng rồi thử lại.','var(--danger)');
     }
   };
-  if(today > new Date(year, month, 5)) _confirmPrintDate('Thành phố Hải Phòng', rows, periodKey, month, year, today, go, true);
+  if(today > new Date(year, month, 5)) _confirmPrintDate(unitName, rows, periodKey, month, year, today, go, true);
   else go(today);
 }
 
-function _buildTinhWorkbook(EJ, rows, month, year, signDate, hideTCL, isDraft){
-  var hash=_printHash(rows);
+function _buildPrintWorkbook(EJ, unitName, rows, periodKey, signDate, hideTCL, isDraft){
+  var p=periodKey.split('-'), year=parseInt(p[0]), month=parseInt(p[1]);
+  var isTinh=_printScopeOf(unitName, rows)==='tinh', isKho=isTinh||unitName===BVPH; // mẫu kho có thêm cột "Thuốc quá hạn chờ hủy"
+  var hash=_printHash(rows), notes=_printNotes(rows, periodKey), hasNotes=Object.keys(notes).length>0;
   rows=_sortByDrugLot(rows).filter(function(r){ return !_isZeroRow(r); });
+  // A STT · B tên · C ĐVT · D nguồn · E lô · F hạn · G tồn đầu · H-K nhập · L.. xuất · tồn cuối · ghi chú
+  var W=[5,26,7,8,16,11,11,10,12,8,14,11,12,9].concat(isKho?[12,19]:[14],[15,hasNotes?38:10]);
+  var CX=isKho?'P':'O', CT=isKho?'Q':'P', CG=isKho?'R':'Q', XL=isKho?'O':'N'; // cộng xuất, tồn cuối, ghi chú, cột xuất cuối
   var wb=new EJ.Workbook();
-  var ws=wb.addWorksheet('Toàn TP T'+month+'-'+year,{
-    pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:1,horizontalCentered:true,
+  var ws=wb.addWorksheet(((isTinh?'Toàn TP':_displayUnit(unitName).replace(/Trung\s*tâm\s*Y\s*tế/i,'TTYT').replace(/[\\\/?*\[\]:]/g,' ').slice(0,20))+' T'+month+'-'+year),{
+    pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:isKho?1:0,horizontalCentered:true,
       margins:{left:0.3,right:0.3,top:0.3,bottom:0.3,header:0,footer:0}},
     views:[{showGridLines:false}]
   });
-  // A STT · B tên · C ĐVT · D nguồn · E lô · F hạn · G tồn đầu · H-K nhập · L-P xuất · Q tồn cuối · R ghi chú
-  [5,26,7,8,16,11,11,10,12,8,14,11,12,9,12,19,15,10].forEach(function(w,i){ ws.getColumn(i+1).width=w; });
+  W.forEach(function(w,i){ ws.getColumn(i+1).width=w; });
   var F='Times New Roman', thin={style:'thin',color:{argb:'FF000000'}}, box={top:thin,left:thin,bottom:thin,right:thin};
   function put(range, v, o){
     o=o||{};
@@ -13617,20 +13636,22 @@ function _buildTinhWorkbook(EJ, rows, month, year, signDate, hideTCL, isDraft){
   }
   put('A1:I1','BỘ Y TẾ',{sz:13,b:1});
   put('A2:I2','Chương trình Chống Lao quốc gia',{sz:11});
-  put('A3:R3','BÁO CÁO SỬ DỤNG THUỐC ĐIỀU TRỊ LAO KHÁNG THUỐC',{sz:14,b:1});
-  put('A4:F4','Đơn vị: Thành phố Hải Phòng',{sz:11,b:1,h:'left'});
+  put('A3:'+CG+'3','BÁO CÁO SỬ DỤNG THUỐC ĐIỀU TRỊ LAO KHÁNG THUỐC',{sz:14,b:1});
+  put('A4:F4','Đơn vị: '+_displayUnit(unitName),{sz:11,b:1,h:'left'});
   put('G4:L4','Thành phố Hải Phòng',{sz:11,b:1});
-  put('M4:R4','Báo cáo tháng '+month+' năm '+year,{sz:11,b:1,h:'right'});
-  if(isDraft) put('M1:R1','BẢN NHÁP',{sz:14,b:1,h:'right',color:'FFC00000'});
+  put('M4:'+CG+'4','Báo cáo tháng '+month+' năm '+year,{sz:11,b:1,h:'right'});
+  if(isDraft) put('M1:'+CG+'1','BẢN NHÁP',{sz:14,b:1,h:'right',color:'FFC00000'});
   ws.getRow(3).height=24; ws.getRow(4).height=18;
 
   var H={b:1,sz:10};
   put('A5:A7','STT',H); put('B5:B7','Tên thuốc/hàm lượng',H); put('C5:C7','Đơn vị tính',H); put('D5:D7','Nguồn kinh phí',H);
   put('E5:E7','Lô sản xuất',H); put('F5:F7','Hạn sử dụng',H); put('G5:G6','Tồn đầu kỳ',H);
-  put('H5:K5','Nhập trong kỳ',H); put('L5:P5','Xuất trong kỳ',H); put('Q5:Q6','Tồn cuối kỳ',H); put('R5:R7','Ghi chú',H);
-  ['Nhập TW','Điều chuyển/ trả lại','Thừa','Cộng','Xuất sử dụng','Điều chuyển/ trả lại','Hỏng, vỡ, thiếu','Thuốc quá hạn chờ hủy','Cộng']
+  put('H5:K5','Nhập trong kỳ',H); put('L5:'+CX+'5','Xuất trong kỳ',H); put(CT+'5:'+CT+'6','Tồn cuối kỳ',H); put(CG+'5:'+CG+'7','Ghi chú',H);
+  [isKho?'Nhập TW':'Tỉnh cấp','Điều chuyển/ trả lại','Thừa','Cộng','Xuất sử dụng','Điều chuyển/ trả lại','Hỏng, vỡ, thiếu']
+    .concat(isKho?['Thuốc quá hạn chờ hủy']:[],['Cộng'])
     .forEach(function(t,i){ put(String.fromCharCode(72+i)+'6',t,H); });
-  ['(a)','(b)','(c)','(d)','(e)=(b)+(c)+(d)','(f)','(g)','(h)','(i)','(j)=(f)+(g)+(h)+(i)','(k)=(a)+(e)−(j)']
+  ['(a)','(b)','(c)','(d)','(e)=(b)+(c)+(d)','(f)','(g)','(h)']
+    .concat(isKho?['(i)','(j)=(f)+(g)+(h)+(i)']:['(j)=(f)+(g)+(h)'],['(k)=(a)+(e)−(j)'])
     .forEach(function(t,i){ put(String.fromCharCode(71+i)+'7',t,{b:1,sz:8}); });
   ws.getRow(5).height=16; ws.getRow(6).height=40; ws.getRow(7).height=16;
 
@@ -13644,39 +13665,40 @@ function _buildTinhWorkbook(EJ, rows, month, year, signDate, hideTCL, isDraft){
     for(;i<j;i++,n++){
       var r=rows[i], ep=String(r.exp||'').split('-');
       var open=r.open||0, tw=r.tinh||0, dcN=(r.dc||0)+(r.ntk||0), sd=r.sd||0, dcX=(r.dc2||0)+(r.dc3||0), hh=r.hh||0;
-      var nhap=tw+dcN, xuat=sd+dcX+hh;
+      var nhap=tw+dcN, xuat=sd+dcX+hh, gc=notes[r.drug+'|'+r.lot+'|'+(r.exp||'')]||null;
       put('E'+n,String(r.lot||'')); put('F'+n,ep.length>=2?ep[1]+'/'+ep[0]:String(r.exp||''));
       ws.getCell('E'+n).numFmt='@'; ws.getCell('F'+n).numFmt='@';
       put('G'+n,open,{b:1}); put('H'+n,tw); put('I'+n,dcN); put('J'+n,null);
       put('K'+n,{formula:'SUM(H'+n+':J'+n+')',result:nhap},{b:1});
-      put('L'+n,sd); put('M'+n,dcX); put('N'+n,hh); put('O'+n,null);
-      put('P'+n,{formula:'SUM(L'+n+':O'+n+')',result:xuat},{b:1});
-      put('Q'+n,{formula:'G'+n+'+K'+n+'-P'+n,result:open+nhap-xuat},{b:1});
-      put('R'+n,null);
-      'GHIJKLMNOP'.split('').forEach(function(c){ ws.getCell(c+n).numFmt='#,##0'; });
-      ws.getCell('Q'+n).numFmt='#,##0;-#,##0;"-"';
-      ws.getRow(n).height=16;
+      put('L'+n,sd); put('M'+n,dcX); put('N'+n,hh); if(isKho) put('O'+n,null);
+      put(CX+n,{formula:'SUM(L'+n+':'+XL+n+')',result:xuat},{b:1});
+      put(CT+n,{formula:'G'+n+'+K'+n+'-'+CX+n,result:open+nhap-xuat},{b:1});
+      put(CG+n,gc,gc?{sz:9,h:'left'}:{});
+      for(var cc=7;cc<W.length-1;cc++) ws.getCell(n,cc).numFmt='#,##0';
+      ws.getCell(CT+n).numFmt='#,##0;-#,##0;"-"';
+      ws.getRow(n).height=Math.max(16, gc ? Math.ceil(gc.length/38)*12+4 : 0); // đủ chỗ cho ghi chú dài
     }
   }
-  for(var y=5;y<n;y++) for(var x=1;x<=18;x++) ws.getCell(y,x).border=box;
+  if(!rows.length){ put('A'+n+':'+CG+n,'Đơn vị không có/hết bệnh nhân dùng thuốc kỳ này',{sz:11,i:1}); ws.getRow(n).height=48; n++; }
+  for(var y=5;y<n;y++) for(var x=1;x<=W.length;x++) ws.getCell(y,x).border=box;
 
   // Khối ký — giống bản in
-  var ph='';
-  if(typeof ACCOUNTS!=='undefined'){ var acc=ACCOUNTS.find(function(z){ return z.role==='bvph'; }); if(acc && acc.name) ph=acc.name; }
+  var ph=_printMaker(unitName, isKho);
   var q=n+1;
-  var S=hideTCL ? [['A','F'],['G','L'],['M','R']] : [['A','D'],['E','I'],['J','N'],['O','R']];
+  var S=hideTCL ? [['A','F'],['G','L'],['M',CG]] : [['A','D'],['E','I'],['J','N'],['O',CG]];
   var T=hideTCL ? ['Người lập báo cáo','Trưởng khoa Dược','Thủ trưởng đơn vị']
                 : ['Người lập báo cáo','Trưởng khoa Dược','Bác sĩ phụ trách TCL','Thủ trưởng đơn vị'];
   var L=S[S.length-1];
-  put((hideTCL?'M':'N')+q+':R'+q,'Hải Phòng, ngày '+('0'+signDate.getDate()).slice(-2)+' tháng '+(signDate.getMonth()+1)+' năm '+signDate.getFullYear(),{sz:11,i:1});
+  put((hideTCL?'M':'N')+q+':'+CG+q,_printPlace(unitName, isTinh)+', ngày '+('0'+signDate.getDate()).slice(-2)+' tháng '+(signDate.getMonth()+1)+' năm '+signDate.getFullYear(),{sz:11,i:1});
   S.forEach(function(c,k){ put(c[0]+(q+1)+':'+c[1]+(q+1),T[k],{sz:11,b:1}); });
   put(L[0]+(q+2)+':'+L[1]+(q+2),'( Ký tên, đóng dấu)',{sz:10,i:1});
   ws.getRow(q+3).height=48;
   if(ph) put(S[0][0]+(q+4)+':'+S[0][1]+(q+4),ph,{sz:11,b:1});
   var now=new Date(), p2=function(v){ return ('0'+v).slice(-2); };
-  put('A'+(q+5)+':R'+(q+5),(isDraft?'BẢN NHÁP · ':'')+'Mã: '+hash+' · '+p2(now.getDate())+'/'+p2(now.getMonth()+1)+'/'+now.getFullYear()+' '+p2(now.getHours())+':'+p2(now.getMinutes()),
+  put('A'+(q+5)+':'+CG+(q+5),(isDraft?'BẢN NHÁP · ':'')+'Mã: '+hash+' · '+p2(now.getDate())+'/'+p2(now.getMonth()+1)+'/'+now.getFullYear()+' '+p2(now.getHours())+':'+p2(now.getMinutes()),
     {sz:8,h:'left',color:isDraft?'FFC00000':'FF555555'});
-  ws.pageSetup.printArea='A1:R'+(q+5);
+  ws.pageSetup.printArea='A1:'+CG+(q+5);
+  if(!isKho) ws.pageSetup.printTitlesRow='5:7';
   return wb;
 }
 
@@ -13744,18 +13766,23 @@ function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConf
   ov.onclick=function(e){ if(e.target===ov) ov.remove(); };
 }
 
-function _renderPrint(unitName, rows, periodKey, month, year, printDate, hideTCL){
-  var isToanTinh = (rows.length>0 && rows[0].unit==='__tinh__');
-  var isBVPH = (unitName===BVPH) || isToanTinh;
-  var groups={}, groupOrder=[];
-  rows.forEach(function(r){
-    if(!groups[r.drug]){ groups[r.drug]=[]; groupOrder.push(r.drug); }
-    groups[r.drug].push(r);
-  });
+// Địa danh ở dòng ngày ký — dùng chung cho bản in và Excel
+function _printPlace(unitName, isToanTinh){
   var _dispU = _displayUnit(unitName);
-  var diaDanh=isToanTinh ? 'Hải Phòng' : ((unitName===BVPH||unitName==='bvph'||unitName===KHO_LE_FULL||unitName==='kholen') ? _dispU : (unitName.replace(/trung\s*tâm\s*y\s*tế\s*/i,'').replace(/bệnh\s*viện\s*/i,'').replace(/bv\s*/i,'').trim()||unitName));
-  var ngayKy=diaDanh+', ngày '+('0'+printDate.getDate()).slice(-2)+' tháng '+(printDate.getMonth()+1)+' năm '+printDate.getFullYear();
+  return isToanTinh ? 'Hải Phòng' : ((unitName===BVPH||unitName==='bvph'||unitName===KHO_LE_FULL||unitName==='kholen') ? _dispU : (unitName.replace(/trung\s*tâm\s*y\s*tế\s*/i,'').replace(/bệnh\s*viện\s*/i,'').replace(/bv\s*/i,'').trim()||unitName));
+}
 
+// Tên người lập báo cáo — dùng chung cho bản in và Excel
+function _printMaker(unitName, isBVPH){
+  if (typeof ACCOUNTS === 'undefined') return '';
+  var acc = ACCOUNTS.find(function(a){ return a.unit === unitName && a.role !== 'admin'; });
+  if (!acc && isBVPH) acc = ACCOUNTS.find(function(a){ return a.role === 'bvph'; });
+  return (acc && acc.name) ? acc.name : '';
+}
+
+// Ghi chú điều chuyển theo thuốc|lô|HD — dùng chung cho bản in và Excel
+function _printNotes(rows, periodKey){
+  var isToanTinh = (rows.length>0 && rows[0].unit==='__tinh__');
   // Ghi chú điều chuyển từ phiếu Supabase đã tải trước
   var ghiChuMap={};
   var transfers = (_printTransfersPeriod===periodKey) ? _printTransfers : [];
@@ -13822,21 +13849,22 @@ function _renderPrint(unitName, rows, periodKey, month, year, printDate, hideTCL
     if(ghiChuMap[k].nhan.length) parts.push('Nhận từ: '+ghiChuMap[k].nhan.join(', '));
     if(parts.length) ghiChuStr[k]=parts.join('; ');
   });
+  return ghiChuStr;
+}
 
+function _renderPrint(unitName, rows, periodKey, month, year, printDate, hideTCL){
+  var isToanTinh = (rows.length>0 && rows[0].unit==='__tinh__');
+  var isBVPH = (unitName===BVPH) || isToanTinh;
+  var ngayKy=_printPlace(unitName, isToanTinh)+', ngày '+('0'+printDate.getDate()).slice(-2)+' tháng '+(printDate.getMonth()+1)+' năm '+printDate.getFullYear();
   // In luôn — không có async
-  _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuStr,hideTCL);
+  _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,_printNotes(rows, periodKey),hideTCL);
 }
 
 function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuStr,hideTCL){
   hideTCL = !!hideTCL;
   var _st = _curPrintStamp; _curPrintStamp = null;
   var isToanTinh = (rows.length>0 && rows[0].unit==='__tinh__');
-  var phName = '';
-  if (typeof ACCOUNTS !== 'undefined') {
-    var acc = ACCOUNTS.find(function(a){ return a.unit === unitName && a.role !== 'admin'; });
-    if (!acc && isBVPH) acc = ACCOUNTS.find(function(a){ return a.role === 'bvph'; });
-    if (acc && acc.name) phName = acc.name;
-  }
+  var phName = _printMaker(unitName, isBVPH);
   var phHtml = phName ? '<div style="margin-top:60px;font-weight:bold;">' + phName + '</div>' : '<div class="sign-gap"></div>';
   var tableRows='';
   var stt=1;
