@@ -13611,12 +13611,12 @@ function _exportPrintExcel(unitName, rows, periodKey, hideTCL, notLockedCount){
 
 function _buildPrintWorkbook(EJ, unitName, rows, periodKey, signDate, hideTCL, isDraft){
   var p=periodKey.split('-'), year=parseInt(p[0]), month=parseInt(p[1]);
-  var isTinh=_printScopeOf(unitName, rows)==='tinh', isKho=isTinh||unitName===BVPH; // mẫu kho có thêm cột "Thuốc quá hạn chờ hủy"
+  var isTinh=_printScopeOf(unitName, rows)==='tinh', isKho=isTinh||unitName===BVPH; // mẫu kho ép vừa 1 trang
   var hash=_printHash(rows), notes=_printNotes(rows, periodKey), hasNotes=Object.keys(notes).length>0;
   rows=_sortByDrugLot(rows).filter(function(r){ return !_isZeroRow(r); });
   // A STT · B tên · C ĐVT · D nguồn · E lô · F hạn · G tồn đầu · H-K nhập · L.. xuất · tồn cuối · ghi chú
-  var W=[5,26,7,8,16,11,11,10,12,8,14,11,12,9].concat(isKho?[12,19]:[14],[15,hasNotes?38:10]);
-  var CX=isKho?'P':'O', CT=isKho?'Q':'P', CG=isKho?'R':'Q', XL=isKho?'O':'N'; // cộng xuất, tồn cuối, ghi chú, cột xuất cuối
+  var W=[5,26,7,8,16,11,11,10,12,8,14,11,12,9,12,19,15,hasNotes?38:10];
+  var CX='P', CT='Q', CG='R', XL='O'; // cộng xuất, tồn cuối, ghi chú, cột xuất cuối
   var wb=new EJ.Workbook();
   var ws=wb.addWorksheet(((isTinh?'Toàn TP':_displayUnit(unitName).replace(/Trung\s*tâm\s*Y\s*tế/i,'TTYT').replace(/[\\\/?*\[\]:]/g,' ').slice(0,20))+' T'+month+'-'+year),{
     pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:isKho?1:0,horizontalCentered:true,
@@ -13647,11 +13647,9 @@ function _buildPrintWorkbook(EJ, unitName, rows, periodKey, signDate, hideTCL, i
   put('A5:A7','STT',H); put('B5:B7','Tên thuốc/hàm lượng',H); put('C5:C7','Đơn vị tính',H); put('D5:D7','Nguồn kinh phí',H);
   put('E5:E7','Lô sản xuất',H); put('F5:F7','Hạn sử dụng',H); put('G5:G6','Tồn đầu kỳ',H);
   put('H5:K5','Nhập trong kỳ',H); put('L5:'+CX+'5','Xuất trong kỳ',H); put(CT+'5:'+CT+'6','Tồn cuối kỳ',H); put(CG+'5:'+CG+'7','Ghi chú',H);
-  [isKho?'Nhập TW':'Tỉnh cấp','Điều chuyển/ trả lại','Thừa','Cộng','Xuất sử dụng','Điều chuyển/ trả lại','Hỏng, vỡ, thiếu']
-    .concat(isKho?['Thuốc quá hạn chờ hủy']:[],['Cộng'])
+  [isKho?'Nhập TW':'Tỉnh cấp','Điều chuyển/ trả lại','Thừa','Cộng','Xuất sử dụng','Điều chuyển/ trả lại','Hỏng, vỡ, thiếu','Thuốc quá hạn chờ hủy','Cộng']
     .forEach(function(t,i){ put(String.fromCharCode(72+i)+'6',t,H); });
-  ['(a)','(b)','(c)','(d)','(e)=(b)+(c)+(d)','(f)','(g)','(h)']
-    .concat(isKho?['(i)','(j)=(f)+(g)+(h)+(i)']:['(j)=(f)+(g)+(h)'],['(k)=(a)+(e)−(j)'])
+  ['(a)','(b)','(c)','(d)','(e)=(b)+(c)+(d)','(f)','(g)','(h)','(i)','(j)=(f)+(g)+(h)+(i)','(k)=(a)+(e)−(j)']
     .forEach(function(t,i){ put(String.fromCharCode(71+i)+'7',t,{b:1,sz:8}); });
   ws.getRow(5).height=16; ws.getRow(6).height=40; ws.getRow(7).height=16;
 
@@ -13665,12 +13663,12 @@ function _buildPrintWorkbook(EJ, unitName, rows, periodKey, signDate, hideTCL, i
     for(;i<j;i++,n++){
       var r=rows[i], ep=String(r.exp||'').split('-');
       var open=r.open||0, tw=r.tinh||0, dcN=(r.dc||0)+(r.ntk||0), sd=r.sd||0, dcX=(r.dc2||0)+(r.dc3||0), hh=r.hh||0;
-      var nhap=tw+dcN, xuat=sd+dcX+hh, gc=notes[r.drug+'|'+r.lot+'|'+(r.exp||'')]||null;
+      var hs=_splitHH(r, periodKey), nhap=tw+dcN, xuat=sd+dcX+hh, gc=notes[r.drug+'|'+r.lot+'|'+(r.exp||'')]||null;
       put('E'+n,String(r.lot||'')); put('F'+n,ep.length>=2?ep[1]+'/'+ep[0]:String(r.exp||''));
       ws.getCell('E'+n).numFmt='@'; ws.getCell('F'+n).numFmt='@';
       put('G'+n,open,{b:1}); put('H'+n,tw); put('I'+n,dcN); put('J'+n,null);
       put('K'+n,{formula:'SUM(H'+n+':J'+n+')',result:nhap},{b:1});
-      put('L'+n,sd); put('M'+n,dcX); put('N'+n,hh); if(isKho) put('O'+n,null);
+      put('L'+n,sd); put('M'+n,dcX); put('N'+n,hs.hong); put('O'+n,hs.qh||null);
       put(CX+n,{formula:'SUM(L'+n+':'+XL+n+')',result:xuat},{b:1});
       put(CT+n,{formula:'G'+n+'+K'+n+'-'+CX+n,result:open+nhap-xuat},{b:1});
       put(CG+n,gc,gc?{sz:9,h:'left'}:{});
@@ -13764,6 +13762,14 @@ function _confirmPrintDate(unitName, rows, periodKey, month, year, today, onConf
   printBody.appendChild(warn); printBody.appendChild(btnRow); printBody.appendChild(dateSection);
   ov.appendChild(box); document.body.appendChild(ov);
   ov.onclick=function(e){ if(e.target===ov) ov.remove(); };
+}
+
+// Tách Hỏng/HH theo mẫu: lô có hạn dùng đến hết kỳ báo cáo → "Thuốc quá hạn chờ hủy", còn hạn → "Hỏng, vỡ, thiếu".
+// Chỉ đổi cột trên bản in/Excel, không đổi số liệu gốc hay tồn.
+function _splitHH(r, periodKey){
+  var hh=r.hh||0, e=String(r.exp||'').slice(0,7);
+  var qh=(/^\d{4}-\d{2}$/.test(e) && e<=periodKey) ? hh : 0;
+  return {hong:hh-qh, qh:qh};
 }
 
 // Địa danh ở dòng ngày ký — dùng chung cho bản in và Excel
@@ -13898,6 +13904,7 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
       var dcGop=dc+ntk; // Nhập tỉnh khác gộp vào cột Điều chuyển trên mẫu in
       var sd=r.sd||0, dc2=r.dc2||0, dc3=r.dc3||0, hh=r.hh||0;
       var nhap=tinh+ntk+dc, xuat=sd+dc2+dc3+hh, tonCuoi=tonDau+nhap-xuat;
+      var hs=_splitHH(r, periodKey);
       var rowspan=validRows.length;
       var fc=i===0
         ?'<td rowspan="'+rowspan+'" class="c b">'+stt+'</td>'
@@ -13917,8 +13924,8 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
         +'<td class="n b">'+fmtNum(nhap)+'</td>'
         +'<td class="n">'+fmtNum(sd)+'</td>'
         +'<td class="n">'+fmtNum(dc2+dc3)+'</td>'
-        +'<td class="n">'+fmtNum(hh)+'</td>'
-        +(isBVPH?'<td class="n"></td>':'')
+        +'<td class="n">'+fmtNum(hs.hong)+'</td>'
+        +'<td class="n">'+(hs.qh?fmtNum(hs.qh):'')+'</td>'
         +'<td class="n b">'+fmtNum(xuat)+'</td>'
         +'<td class="n b">'+(tonCuoi===0?'-':fmtNum(tonCuoi))+'</td>'
         +'<td class="l gc">'+gc+'</td>'
@@ -13927,13 +13934,9 @@ function _doRenderPrint(unitName,rows,periodKey,month,year,ngayKy,isBVPH,ghiChuS
     stt++;
   });
 
-  var xCol=isBVPH?5:4;
-  var xHdr=isBVPH
-    ?'<th style="width:65px">Xuất sử dụng</th><th style="width:65px">Điều chuyển/<br>trả lại</th><th style="width:55px">Hỏng,<br>vỡ,<br>thiếu</th><th style="width:70px">Thuốc quá hạn<br>chờ hủy</th><th style="width:60px">Cộng</th>'
-    :'<th style="width:75px">Xuất sử dụng</th><th style="width:75px">Điều chuyển/<br>trả lại</th><th style="width:65px">Hỏng,<br>vỡ,<br>thiếu</th><th style="width:65px">Cộng</th>';
-  var xKy=isBVPH
-    ?'<th class="k">(f)</th><th class="k">(g)</th><th class="k">(h)</th><th class="k">(i)</th><th class="k">(j)=(f)+(g)+(h)+(i)</th>'
-    :'<th class="k">(f)</th><th class="k">(g)</th><th class="k">(h)</th><th class="k">(j)=(f)+(g)+(h)</th>';
+  var xCol=5;
+  var xHdr='<th style="width:65px">Xuất sử dụng</th><th style="width:65px">Điều chuyển/<br>trả lại</th><th style="width:55px">Hỏng,<br>vỡ,<br>thiếu</th><th style="width:70px">Thuốc quá hạn<br>chờ hủy</th><th style="width:60px">Cộng</th>';
+  var xKy='<th class="k">(f)</th><th class="k">(g)</th><th class="k">(h)</th><th class="k">(i)</th><th class="k">(j)=(f)+(g)+(h)+(i)</th>';
 
   var css='*{box-sizing:border-box}'
     +'body{font-family:"Times New Roman",serif;font-size:11pt;margin:0}'
